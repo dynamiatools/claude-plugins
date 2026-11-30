@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 from .core import Workspace, die, git_ok, git_out, toplevel
-from .release import TYPES, commits
+from .release import areas, commits, render
 
 LISTED = 60   # commits named in a PR body; the rest is counted
 
@@ -40,20 +40,16 @@ def _destination(ws: Workspace, repo: str, to: str) -> str:
     return releases[0]
 
 
-def _body(repo: str, base: str, to: str, rows: list[dict], head: str) -> str:
-    out = [f"## Summary", "", f"Promotes `{base}` ({head}) to `{to}` in {repo}: {len(rows)} commit(s).", ""]
-    if any(c["breaking"] for c in rows):
-        out += ["## Breaking changes", ""] + [f"- {c['subject']} ({c['hash']})" for c in rows if c["breaking"]] + [""]
-    left = LISTED
-    for kind, title in TYPES + [("other", "Other")]:
-        group = [c for c in rows if c["kind"] == kind]
-        if not group or left <= 0:
-            continue
-        out += [f"## {title} ({len(group)})", ""] + [f"- {c['text']} ({c['hash']})" for c in group[:left]]
-        if len(group) > left:
-            out.append(f"- ... and {len(group) - left} more")
-        out.append("")
-        left -= len(group)
+def _body(repo: str, base: str, to: str, rows: list[dict], head: str, d=None, dst: str = "", src: str = "") -> str:
+    out = ["## Summary", "", f"Promotes `{base}` ({head}) to `{to}` in {repo}: {len(rows)} commit(s) by {len({c['author'] for c in rows})} author(s)."]
+    stat = git_out(d, "diff", "--shortstat", f"{dst}...{src}") if d else ""
+    where = ", ".join(f"{k} ({n})" for k, n in areas(d, dst, src)) if d else ""
+    if stat:
+        out.append(f"Diff: {stat.strip()}.")
+    if where:
+        out.append(f"Most touched: {where}.")
+    out += ["", "## Changes", ""] + render(rows, LISTED, "###")
+    out += ["## Review notes", "", f"- Merging this moves `{to}`; there is no undo, a bad promotion is reverted with a PR.", "- Tests are not re-run here: the commits passed `/dynamia:ship`; CI on this PR is the check.", ""]
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -137,7 +133,7 @@ def cmd_promote(ws: Workspace, args: list[str]) -> int:
             except OSError as e:
                 die(f"promote: cannot read {body_file}: {e}")
         p = subprocess.run(["gh", "pr", "create", "--base", to, "--head", base, "--title", title or f"Promote {base} to {to}",
-                            "--body", body or _body(repo, base, to, pending, head)], cwd=d)
+                            "--body", body or _body(repo, base, to, pending, head, d, dst, src)], cwd=d)
         if p.returncode != 0:
             ws.log("promote", "fail", repo, "", f"{base} -> {to}: gh pr create failed")
             die(f"{repo}: the PR could not be opened (does one already exist for {base} -> {to}?); nothing else was changed")

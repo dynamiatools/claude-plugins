@@ -4659,6 +4659,19 @@ class TestRelease(Base):
         self.assertIn("- tweak the thing nobody labelled (", out)
         self.assertNotIn("feat(pay)", out, "the type prefix is removed from the line")
 
+    def test_notes_since_last_tag_are_a_ready_release_body(self):
+        self.ws.git(self.lib, "tag", "v1.0", "qa")
+        out = self.release("notes", "lib", "--ref", "next", "--since", "last-tag", "--body").stdout
+        self.assertNotIn("## lib:", out, "--body prints only the markdown")
+        self.assertIn("7 commit(s) by 1 author(s)", out)
+        self.assertIn("Most touched:", out)
+        self.assertLess(out.index("### Breaking changes"), out.index("### Features (2)"))
+        self.assertIn("- drop the legacy endpoint **BREAKING** (", out)
+
+    def test_notes_since_needs_a_tag_or_a_known_ref(self):
+        self.assertNotEqual(self.release("notes", "lib", "--since", "last-tag").returncode, 0)
+        self.assertNotEqual(self.release("notes", "lib", "--since", "nope").returncode, 0)
+
     def test_notes_limit_is_shared_between_types_and_target_can_change(self):
         out = self.release("notes", "--max", "3").stdout
         self.assertIn("### Features (2)", out)
@@ -4915,6 +4928,10 @@ class TestPromote(Base):
         call = (self.ws.tmp / "gh-calls").read_text()
         self.assertIn("pr create --base main --head next --title Promote next to main", call)
         self.assertIn("## Features (1)", call)
+        self.assertIn("by 1 author(s)", call)
+        self.assertIn("Most touched:", call)
+        self.assertIn("### Breaking changes", call)
+        self.assertIn("## Review notes", call)
         self.assertEqual(self.remote("main"), before)
         self.assertIn("ok", self.ws.log_lines("--action", "promote"))
 
