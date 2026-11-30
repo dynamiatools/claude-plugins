@@ -25,6 +25,7 @@ argv, in the output or in this tool's config: a profile names a secret, the secr
   mysql-tool scan-secrets [PATH ...]          finds passwords left in files, never prints them
 
   mysql-tool exec-test P "<destructive SQL>"  DROP, TRUNCATE, DELETE, UPDATE, RESET, PURGE, only on a profile marked env = "test"
+  mysql-tool exec-update P "UPDATE ... WHERE ..."  one UPDATE with a real WHERE, only on a local connection (localhost, 127.0.0.1, ::1, socket)
 
 SQL text may contain '@@ENV:NAME@@', replaced at run time by the escaped secret NAME.
 Destructive statements are never run by this tool, except through exec-test on a profile the user marked env = "test".
@@ -692,6 +693,66 @@ def log_exec_test(name, stmt):
     fd = os.open(os.path.join(HOME(), "exec-test.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write("%s\t%s\t%s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), name, stmt[:200]))
+
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+UPDATE_RX = re.compile(r"^update\s+(?:low_priority\s+)?(?:ignore\s+)?(%s)\s+set\s+.+$" % IDENT, re.I | re.S)
+UPDATE_BAD = re.compile(r"\binto\s+(outfile|dumpfile)\b|\b(get_lock|sleep|benchmark|load_file)\s*\(|\binto\s+@", re.I)
+TRIVIAL_WHERE = re.compile(r"^\s*\(*\s*(?:1|true|\d+\s*=\s*\d+|'[^']*'\s*=\s*'[^']*')\s*\)*\s*$", re.I)
+
+
+def is_local(prof):
+    host = prof.get("host") or ("localhost" if prof.get("socket") else "127.0.0.1")
+    return host.lower() in LOCAL_HOSTS
+
+
+def top_level_where(s):
+    """The text after the first WHERE outside quotes and parentheses, or None. A WHERE inside a subquery does not count."""
+    depth, i, quote = 0, 0, None
+    while i < len(s):
+        c = s[i]
+        if quote:
+            if c == "\\" and quote != "`":
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "'\"`":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif depth == 0 and re.match(r"where\b", s[i:], re.I) and (i == 0 or not re.match(r"[\w$]", s[i - 1])):
+            return s[i + 5:]
+        i += 1
+    return None
+
+
+def check_update(sql, prof):
+    """The one UPDATE exec-update may run: a single statement with a real WHERE, on a local connection, never on system schemas."""
+    if not is_local(prof):
+        raise Fail("exec-update runs only on a local connection (localhost, 127.0.0.1, ::1 or a socket); the user runs it by hand on any other server")
+    stmts = split_statements(sql)
+    if len(stmts) != 1:
+        raise Fail("exec-update takes exactly one statement")
+    s = stmts[0]
+    if "@@ENV:" in s:
+        raise Fail("exec-update does not expand secrets")
+    m = UPDATE_RX.match(s)
+    if not m:
+        raise Fail("exec-update runs a single-table UPDATE ... SET ... WHERE ... only: %.60s" % s)
+    where = top_level_where(s)
+    if where is None or not where.strip():
+        raise Fail("UPDATE without WHERE refused; say which rows change")
+    if TRIVIAL_WHERE.match(where):
+        raise Fail("the WHERE is always true (it matches every row); say which rows change")
+    if UPDATE_BAD.search(s) or SENSITIVE.search(s):
+        raise Fail("this UPDATE uses something exec-update does not allow")
+    parts = m.group(1).replace("`", "").split(".")
+    schema = parts[0] if len(parts) == 2 else (prof.get("database") or prof.get("db") or "")
+    if schema.lower() in SYSTEM_SCHEMAS:
+        raise Fail("exec-update never touches the system schema %s" % schema)
+    return s
 
 
 # ---- facts about a server -------------------------------------------------------------------
@@ -1576,6 +1637,7 @@ def main(argv=None):
     p.set_defaults(command=[])
     p = sub.add_parser("exec"); p.add_argument("profile"); p.add_argument("sql")
     p = sub.add_parser("exec-test"); p.add_argument("profile"); p.add_argument("sql")
+    p = sub.add_parser("exec-update"); p.add_argument("profile"); p.add_argument("sql"); p.add_argument("--db", help="default schema")
     p = sub.add_parser("plan-replica"); p.add_argument("--source", required=True); p.add_argument("--replica", required=True)
     p.add_argument("--method", required=True, choices=("xtrabackup", "mariabackup", "clone", "dump"))
     p.add_argument("--rebuild", action="store_true", help="the replica may hold data that will be replaced (only after the user agreed)")
@@ -1686,6 +1748,13 @@ def main(argv=None):
             stmt = check_destructive(a.sql, prof)
             log_exec_test(a.profile, stmt)
             print(redact(run_sql(prof, stmt, readonly=False, timeout=300)).strip() or "ok: " + stmt[:70])
+        elif a.cmd == "exec-update":
+            prof = get_profile(a.profile)
+            stmt = check_update(a.sql, prof)
+            log_exec_test(a.profile, stmt)
+            out = redact(run_sql(prof, stmt + "; SELECT ROW_COUNT() AS rows_updated", readonly=False, timeout=300,
+                                 database=a.db or prof.get("db"))).strip()
+            print(out or "ok: " + stmt[:70])
         elif a.cmd == "plan-replica":
             text, ok = plan(a.source, a.replica, a.method, a.rebuild, a.allow_plaintext)
             print(text)

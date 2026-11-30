@@ -1,111 +1,206 @@
-#!/usr/bin/env bash
-# ms-statusline: Claude Code status line that also records plan usage.
-# Claude Code pipes a JSON document to this script on every update. For Pro/Max
-# plans it contains rate_limits.five_hour / rate_limits.seven_day (percent used
-# and reset time). We print a compact line and save a snapshot that
-# `ms-workspace usage` reads, because there is no CLI to query usage directly.
-#
-# Enable it in settings.json:  "statusLine": { "type": "command", "command": "ms-statusline" }
-# Env: MS_CACHE_DIR (default ~/.cache/ms-workspace)
-set -u
-command -v jq >/dev/null 2>&1 || { echo "ms-statusline: jq missing"; exit 0; }
-input="$(cat)"
-CACHE_DIR="${MS_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/ms-workspace}"
-mkdir -p "$CACHE_DIR" 2>/dev/null || true
+#!/usr/bin/env python3
+"""ms-statusline: Claude Code status line that also records plan usage.
 
-IFS=$'\t' read -r model cwd cost ctx p5 r5 p7 r7 sid < <(jq -r '[
-    (.model.display_name // "?"),
-    (.workspace.current_dir // .cwd // "-"),
-    (.cost.total_cost_usd | if type == "number" then (. * 100 | round) else "-" end),
-    (.context_window.used_percentage // "-"),
-    (.rate_limits.five_hour.used_percentage // "-"), (.rate_limits.five_hour.resets_at // "-"),
-    (.rate_limits.seven_day.used_percentage // "-"), (.rate_limits.seven_day.resets_at // "-"),
-    (.session_id // "-")
-  ] | map(tostring) | @tsv' <<<"$input" 2>/dev/null) || exit 0
+Claude Code pipes a JSON document to this script on every update. For Pro/Max plans it contains
+rate_limits.five_hour / rate_limits.seven_day (percent used and reset time). We print a compact line and save a
+snapshot that `ms-workspace usage` reads, because there is no CLI to query usage directly.
 
-now="$(date +%s)"
+Python standard library only (no jq, no GNU find/stat), so it runs the same on Linux, macOS and Windows.
+Enable it in settings.json:  "statusLine": { "type": "command", "command": "ms-statusline" }
+Env: MS_CACHE_DIR (default ~/.cache/ms-workspace), MS_GIT_CACHE_SECS (default 5), NO_COLOR.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
 
-if [[ "$p5" != "-" || "$p7" != "-" ]]; then
-  snap="$CACHE_DIR/usage.json"; tmp="$snap.$$"
-  jq -n --argjson now "$now" --arg p5 "$p5" --arg r5 "$r5" --arg p7 "$p7" --arg r7 "$r7" '
-    def num($x): if $x == "-" then null else ($x | tonumber) end;
-    def win($p; $r): if $p == "-" then null else {used_percentage: num($p), resets_at: num($r)} end;
-    {captured_at: $now, five_hour: win($p5; $r5), seven_day: win($p7; $r7)}' > "$tmp" 2>/dev/null \
-    && mv "$tmp" "$snap" || rm -f "$tmp"
-  # History sample at most once a minute, for pace calculations.
-  marker="$CACHE_DIR/.last-sample"
-  if [[ -z "$(find "$marker" -mmin -1 2>/dev/null)" ]]; then
-    : > "$marker"
-    jq -cn --argjson t "$now" --arg p5 "$p5" --arg p7 "$p7" \
-      '{t:$t, u5:($p5|tonumber? // null), u7:($p7|tonumber? // null)}' >> "$CACHE_DIR/usage-history.jsonl" 2>/dev/null
-    [[ "$(wc -l < "$CACHE_DIR/usage-history.jsonl" 2>/dev/null || echo 0)" -gt 4000 ]] \
-      && tail -n 2000 "$CACHE_DIR/usage-history.jsonl" > "$CACHE_DIR/h.$$" && mv "$CACHE_DIR/h.$$" "$CACHE_DIR/usage-history.jsonl"
-  fi
-fi
 
-color() { # pct -> ansi color (green < 70 <= yellow < 90 <= red); nothing when NO_COLOR is set
-  [[ -n "${NO_COLOR:-}" ]] && return
-  local p="${1%%.*}"
-  if   [[ "$p" -ge 90 ]]; then printf '\033[31m'
-  elif [[ "$p" -ge 70 ]]; then printf '\033[33m'
-  else printf '\033[32m'; fi
-}
+def cache_dir():
+    if os.environ.get("MS_CACHE_DIR"):
+        return Path(os.environ["MS_CACHE_DIR"])
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path(os.environ.get("HOME", "~")).expanduser() / ".cache")
+    return Path(base) / "ms-workspace"
 
-# Git state of the session's directory: branch (short hash when detached), uncommitted files, ahead/behind upstream.
-# Cached for MS_GIT_CACHE_SECS (default 5) seconds per directory so a big repo is not scanned on every refresh. Nothing is printed outside a repo.
-branch=""; dirty=0; ahead=0; behind=0
-if [[ "$cwd" != "-" && -d "$cwd" ]]; then
-  gcache="$CACHE_DIR/git-$(printf '%s' "$cwd" | cksum | cut -d' ' -f1)"
-  mtime="$(stat -c %Y "$gcache" 2>/dev/null || echo 0)"
-  if [[ $(( now - mtime )) -lt ${MS_GIT_CACHE_SECS:-5} && -s "$gcache" ]]; then
-    IFS=$'\t' read -r branch dirty ahead behind < "$gcache"
-  else
-    export GIT_OPTIONAL_LOCKS=0
-    branch="$(git -C "$cwd" symbolic-ref --short -q HEAD 2>/dev/null || git -C "$cwd" rev-parse --short HEAD 2>/dev/null)" || branch=""
-    if [[ -n "$branch" ]]; then
-      dirty="$(git -C "$cwd" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
-      read -r behind ahead < <(git -C "$cwd" rev-list --left-right --count '@{u}...HEAD' 2>/dev/null) || { behind=0; ahead=0; }
-      printf '%s\t%s\t%s\t%s\n' "$branch" "${dirty:-0}" "${ahead:-0}" "${behind:-0}" > "$gcache.$$" 2>/dev/null && mv "$gcache.$$" "$gcache"
-    fi
-  fi
-fi
 
-# Colors are off when NO_COLOR is set (https://no-color.org).
-if [[ -n "${NO_COLOR:-}" ]]; then c() { :; }; reset=""; else c() { printf '\033[%sm' "$1"; }; reset=$'\033[0m'; fi
+def dig(d, *keys):
+    for k in keys:
+        d = d.get(k) if isinstance(d, dict) else None
+    return d
 
-# THANOS badge: shown while a mission is attached to this session (the pointer is written by `ms-workspace thanos`; ignored when 12 h old).
-badge=""
-tfile="$CACHE_DIR/thanos/${sid//[^A-Za-z0-9_-]/}.json"
-if [[ "$sid" != "-" && -f "$tfile" && -z "$(find "$tfile" -mmin +720 2>/dev/null)" ]]; then
-  case "$(jq -r '.status // empty' "$tfile" 2>/dev/null)" in
-    working) label="[THANOS IS WORKING]"; style='1;97;48;2;110;50;160' ;;   # white bold on Thanos purple
-    paused)  label="[THANOS PAUSED]";     style='1;30;48;2;230;160;30' ;;
-    done)    label="[THANOS DONE]";       style='1;97;48;2;30;130;60' ;;
-    *)       label="" ;;
-  esac
-  if [[ -n "$label" ]]; then
-    if [[ -n "${NO_COLOR:-}" ]]; then badge="$label "; else badge="$(c "$style")$label$reset "; fi
-  fi
-fi
 
-# FLASH badge: shown while /dynamia:flash runs (pointer written by `ms-workspace flash on`; ignored when 4 h old).
-ffile="$CACHE_DIR/flash/${sid//[^A-Za-z0-9_-]/}.json"
-if [[ "$sid" != "-" && -f "$ffile" && -z "$(find "$ffile" -mmin +240 2>/dev/null)" ]]; then
-  if [[ -n "${NO_COLOR:-}" ]]; then badge="[FLASH IS RUNNING] $badge"; else badge="$(c '1;93;48;2;200;30;30')[FLASH IS RUNNING]$reset $badge"; fi   # bold yellow on red
-fi
+def num(x):
+    """A number as the text the shell version used: '-' when there is none."""
+    return "-" if isinstance(x, bool) or not isinstance(x, (int, float)) else repr(x) if isinstance(x, float) else str(x)
 
-out="$badge$(c 36)[$model]$reset"
-if [[ -n "$branch" ]]; then
-  out+=" $(c 35)⎇ $branch$reset"
-  [[ "${dirty:-0}" -gt 0 ]] && out+=" $(c 33)●$dirty$reset"
-  [[ "${ahead:-0}" -gt 0 ]] && out+=" $(c 32)↑$ahead$reset"
-  [[ "${behind:-0}" -gt 0 ]] && out+=" $(c 31)↓$behind$reset"
-fi
-[[ "$ctx" != "-" ]] && out+=" ctx $(color "$ctx")${ctx%%.*}%${reset}"
-[[ "$cost" != "-" ]] && out+=" $(c 2)$(printf '$%d.%02d' $((cost / 100)) $((cost % 100)))$reset"
-if [[ "$p5" != "-" ]]; then
-  left=$(( r5 - now )); [[ $left -lt 0 ]] && left=0
-  out+=" | 5h $(color "$p5")${p5%%.*}%${reset} ($((left/3600))h$(( (left%3600)/60 ))m)"
-fi
-[[ "$p7" != "-" ]] && out+=" | 7d $(color "$p7")${p7%%.*}%${reset}"
-printf '%s\n' "$out"
+
+def as_float(s):
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def write_atomic(path, text, append=False):
+    if append:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+        return
+    tmp = f"{path}.{os.getpid()}"
+    Path(tmp).write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def record_usage(cache, now, p5, r5, p7, r7):
+    """Snapshot for `ms-workspace usage`, plus a history sample at most once a minute for pace calculations."""
+    def win(p, r):
+        return None if p == "-" else {"used_percentage": as_float(p), "resets_at": as_float(r)}
+    snap = {"captured_at": int(now), "five_hour": win(p5, r5), "seven_day": win(p7, r7)}
+    write_atomic(cache / "usage.json", json.dumps(snap))
+    marker = cache / ".last-sample"
+    try:
+        fresh = now - marker.stat().st_mtime < 60
+    except OSError:
+        fresh = False
+    if fresh:
+        return
+    marker.write_text("")
+    hist = cache / "usage-history.jsonl"
+    row = {"t": int(now), "u5": as_float(p5), "u7": as_float(p7)}
+    write_atomic(hist, json.dumps(row, separators=(",", ":")) + "\n", append=True)
+    lines = hist.read_text(encoding="utf-8").splitlines()
+    if len(lines) > 4000:
+        write_atomic(hist, "\n".join(lines[-2000:]) + "\n")
+
+
+def git_state(cache, cwd, now):
+    """(branch, dirty files, ahead, behind) of cwd; cached for MS_GIT_CACHE_SECS per directory so a big repo is not scanned each refresh."""
+    if cwd == "-" or not os.path.isdir(cwd):
+        return "", 0, 0, 0
+    gcache = cache / ("git-" + hashlib.md5(cwd.encode("utf-8", "replace")).hexdigest()[:12])
+    secs = as_float(os.environ.get("MS_GIT_CACHE_SECS", "5")) or 0
+    try:
+        if now - gcache.stat().st_mtime < secs and gcache.stat().st_size:
+            b, d, a, bh = gcache.read_text(encoding="utf-8").rstrip("\n").split("\t")
+            return b, int(d), int(a), int(bh)
+    except (OSError, ValueError):
+        pass
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+
+    def git(*args):
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=10)
+        return r.returncode, r.stdout.strip()
+    rc, branch = git("symbolic-ref", "--short", "-q", "HEAD")
+    if rc:
+        rc, branch = git("rev-parse", "--short", "HEAD")
+    if rc or not branch:
+        return "", 0, 0, 0
+    dirty = len([x for x in git("status", "--porcelain")[1].splitlines() if x])
+    rc, counts = git("rev-list", "--left-right", "--count", "@{u}...HEAD")
+    behind = ahead = 0
+    if rc == 0 and len(counts.split()) == 2:
+        behind, ahead = (int(x) for x in counts.split())
+    write_atomic(gcache, f"{branch}\t{dirty}\t{ahead}\t{behind}\n")
+    return branch, dirty, ahead, behind
+
+
+def fresh_status(path, now, max_age_min):
+    """The 'status' field of a pointer file written by THANOS or FLASH, or None when missing, unreadable or older than max_age_min."""
+    try:
+        if now - path.stat().st_mtime > max_age_min * 60:
+            return None
+        return json.loads(path.read_text(encoding="utf-8")).get("status") or ""
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def main():
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+    except ValueError:
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    cache = cache_dir()
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    now = time.time()  # float: file ages are compared with it
+    model = str(dig(data, "model", "display_name") or "?")
+    cwd = str(dig(data, "workspace", "current_dir") or data.get("cwd") or "-")
+    cost_usd = dig(data, "cost", "total_cost_usd")
+    cost = "-" if isinstance(cost_usd, bool) or not isinstance(cost_usd, (int, float)) else int(cost_usd * 100 + (0.5 if cost_usd >= 0 else -0.5))
+    ctx = num(dig(data, "context_window", "used_percentage"))
+    p5, r5 = num(dig(data, "rate_limits", "five_hour", "used_percentage")), num(dig(data, "rate_limits", "five_hour", "resets_at"))
+    p7, r7 = num(dig(data, "rate_limits", "seven_day", "used_percentage")), num(dig(data, "rate_limits", "seven_day", "resets_at"))
+    sid = str(data.get("session_id") or "-")
+
+    if p5 != "-" or p7 != "-":
+        try:
+            record_usage(cache, now, p5, r5, p7, r7)
+        except OSError:
+            pass
+
+    plain = bool(os.environ.get("NO_COLOR"))
+
+    def c(code):
+        return "" if plain else f"\033[{code}m"
+    reset = "" if plain else "\033[0m"
+
+    def color(pct):  # green < 70 <= yellow < 90 <= red
+        p = int(float(pct))
+        return c(31) if p >= 90 else c(33) if p >= 70 else c(32)
+
+    def whole(x):
+        return x.split(".")[0]
+
+    try:
+        branch, dirty, ahead, behind = git_state(cache, cwd, now)
+    except (OSError, subprocess.SubprocessError):
+        branch, dirty, ahead, behind = "", 0, 0, 0
+
+    # THANOS badge: while a mission is attached to this session (ignored when 12 h old).
+    badge = ""
+    safe_sid = re.sub(r"[^A-Za-z0-9_-]", "", sid)
+    if sid != "-":
+        status = fresh_status(cache / "thanos" / f"{safe_sid}.json", now, 720)
+        label, style = {"working": ("[THANOS IS WORKING]", "1;97;48;2;110;50;160"),
+                        "paused": ("[THANOS PAUSED]", "1;30;48;2;230;160;30"),
+                        "done": ("[THANOS DONE]", "1;97;48;2;30;130;60")}.get(status, ("", ""))
+        if label:
+            badge = f"{label} " if plain else f"{c(style)}{label}{reset} "
+        # FLASH badge: while /dynamia:flash runs (ignored when 4 h old).
+        if fresh_status(cache / "flash" / f"{safe_sid}.json", now, 240) is not None:
+            badge = ("[FLASH IS RUNNING] " if plain else f"{c('1;93;48;2;200;30;30')}[FLASH IS RUNNING]{reset} ") + badge
+
+    out = f"{badge}{c(36)}[{model}]{reset}"
+    if branch:
+        out += f" {c(35)}⎇ {branch}{reset}"
+        if dirty > 0:
+            out += f" {c(33)}●{dirty}{reset}"
+        if ahead > 0:
+            out += f" {c(32)}↑{ahead}{reset}"
+        if behind > 0:
+            out += f" {c(31)}↓{behind}{reset}"
+    if ctx != "-":
+        out += f" ctx {color(ctx)}{whole(ctx)}%{reset}"
+    if cost != "-":
+        out += f" {c(2)}${cost // 100}.{cost % 100:02d}{reset}"
+    if p5 != "-":
+        left = max(0, int(float(r5) - int(now))) if r5 != "-" else 0
+        out += f" | 5h {color(p5)}{whole(p5)}%{reset} ({left // 3600}h{(left % 3600) // 60}m)"
+    if p7 != "-":
+        out += f" | 7d {color(p7)}{whole(p7)}%{reset}"
+    sys.stdout.buffer.write((out + "\n").encode("utf-8"))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:  # a status line must never print a traceback into the UI
+        sys.exit(0)

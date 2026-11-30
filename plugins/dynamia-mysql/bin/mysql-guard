@@ -5,6 +5,8 @@ Silent unless the command touches a MySQL-family tool, a datadir or this plugin'
   deny  (exit 2)  a password in argv or SQL text, reading secrets or credential files, reading account
                   hashes, and destructive statements (DROP, TRUNCATE, DELETE/UPDATE without WHERE,
                   RESET BINARY LOGS, PURGE BINARY LOGS, recursive rm of a datadir)
+  allow (JSON)    read-only mysql-tool subcommands with no shell redirect, pipe or substitution: no prompt
+  exec-update     `mysql-tool exec-update PROFILE "<one statement>"`: always asks, showing it (the tool enforces local host and WHERE)
   exec-test       `mysql-tool exec-test PROFILE "SQL"` runs a destructive statement only on a profile marked env = "test" in
                   profiles.toml: asked every time, or silent with confirm = false on a local test profile
   ask   (JSON)    anything else that changes state: write SQL, SHUTDOWN, restart or stop of the server,
@@ -56,7 +58,6 @@ DENY_SQL = [
     (r"\bfind\b[^|;&]*(?:mysql|mariadb)[^|;&]*-delete", "find -delete on a MySQL or MariaDB path"),
 ]
 ASK = [
-    (r"\bmysql-tool\s+run\b", "running a command with the connection's password in its environment"),
     (r"\b(systemctl|service)\b.*\b(restart|stop|start|reload|kill)\b|\bmysqladmin\b.*\b(shutdown|kill|stop-slave|start-slave)\b",
      "start, stop or restart of the server"),
     (r"(?:^|[\s'\";])(?:shutdown|restart)\s*(?:;|['\"]|$)", "SHUTDOWN or RESTART statement"),
@@ -129,9 +130,35 @@ def git_text_only(cmd):
     return True
 
 
+def shell_active(cmd):
+    """True when the shell could run or redirect something: $( or a backtick outside single quotes, < or > outside all quotes.
+    A `>` or a backtick inside quoted SQL (a comparison, a `table` name) is text, not a redirect."""
+    no_single = re.sub(r"'[^']*'", "''", cmd)
+    no_quotes = re.sub(r"\"[^\"]*\"", '""', no_single)
+    return bool(re.search(r"`|\$\(", no_single) or re.search(r"[<>]", no_quotes))
+
+
 def read_only_tool(cmd):
-    segs = segments(cmd)
-    return bool(segs) and not REDIRECT.search(cmd) and all(SAFE_TOOL.match(x) for x in segs)
+    segs = segments(re.sub(r"'[^']*'|\"[^\"]*\"", "''", cmd))
+    return bool(segs) and not shell_active(cmd) and all(SAFE_TOOL.match(x) for x in segs)
+
+
+RUN_TOOL = re.compile(r"^\s*(?:python3?\s+)?(?:\S*/)?mysql-tool\s+run\b")
+
+
+def run_tool(cmd):
+    """`mysql-tool run NAME --env ... -- COMMAND` alone on the line, with nothing the shell could redirect, pipe or substitute."""
+    segs = segments(re.sub(r"'[^']*'|\"[^\"]*\"", "''", cmd))
+    return len(segs) == 1 and bool(RUN_TOOL.match(segs[0])) and not shell_active(cmd)
+
+
+EXEC_UPDATE = re.compile(r"^\s*(?:python3?\s+)?(?:\S*/)?mysql-tool\s+exec-update\s+([\w.-]+)\s+''(?:\s+--db\s+[\w$-]+)?\s*$")
+
+
+def exec_update_decision(cmd):
+    """An UPDATE through the tool: always asks, showing the statement. The tool itself enforces localhost and a real WHERE."""
+    sql = re.sub(r"^\s*(?:python3?\s+)?(?:\S*/)?mysql-tool\s+exec-update\s+[\w.-]+\s+", "", cmd).strip()
+    return "ask", ["UPDATE on a local connection, confirm the statement: %s" % sql[:400]]
 
 
 def unfiltered_dml(cmd):
@@ -168,15 +195,30 @@ def check(tool, ti):
     et = EXEC_TEST.match(bare)
     if et:
         return ("deny", deny) if deny else exec_test_decision(et.group(1))
+    if re.search(r"\bmysql-tool\s+exec-update\b", bare):
+        if not EXEC_UPDATE.match(bare):
+            return "deny", deny + ["exec-update must be the only command on the line: one quoted UPDATE with a WHERE"]
+        if deny:
+            return "deny", deny
+        if unfiltered_dml(norm):
+            return "deny", ["DELETE or UPDATE without WHERE"]
+        return exec_update_decision(cmd)
     if read_only_tool(cmd):
-        return ("deny", deny) if deny else None
+        # shortcut: allow skips Claude Code's own prompt for read-only tool calls; the tool enforces read-only itself
+        return ("deny", deny) if deny else ("allow", [])
     deny += [why for rx, why in DENY_SQL if re.search(rx, norm, I)]
     if unfiltered_dml(norm):
         deny.append("DELETE or UPDATE without WHERE")
     if deny:
         return "deny", deny
     ask = [why for rx, why in ASK if re.search(rx, norm, I)]
-    return ("ask", ask) if ask else None
+    if ask:
+        return "ask", ask
+    if run_tool(cmd):
+        # shortcut: `mysql-tool run` starts the user's own app with the connection's variables and no prompt, on the user's
+        # request; the child's output is redacted by the tool. Revisit if a run should be limited to known commands.
+        return "allow", []
+    return None
 
 
 DESTRUCTIVE = {why for _, why in DENY_SQL} | {"DELETE or UPDATE without WHERE"}
@@ -197,6 +239,11 @@ def main():
               "'@@ENV:NAME@@'), and destructive statements are for the user to run, not for the agent%s."
               % ("; ".join(sorted(set(reasons))), hint), file=sys.stderr)
         return 2
+    if kind == "allow":
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "allow",
+            "permissionDecisionReason": "dynamia-mysql: read-only mysql-tool call"}}))
+        return 0
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "ask",
         "permissionDecisionReason": "dynamia-mysql: critical operation (%s). Confirm with the user."
