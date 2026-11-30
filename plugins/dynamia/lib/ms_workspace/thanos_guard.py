@@ -345,6 +345,10 @@ def _ms(words: list[str], args: list[str], m: dict | None = None) -> tuple[str, 
         return "block", "ms-workspace docker clean"
     if sub == "dev-env" and words[1:2] in (["add"], ["rm"]):
         return "block", "ms-workspace dev-env changes the shared workspace.toml"
+    if sub == "mysql" and words[1:2] in (["set"], ["rm"], ["remove"]):
+        return "block", "ms-workspace mysql changes the shared workspace.toml"
+    if sub == "mysql" and words[1:2] in ([], ["list"], ["show"]):
+        return "safe", ""
     if sub == "http" and words[1:2] in (["run"], ["bench"]):
         env = args[args.index("--env") + 1] if "--env" in args and args.index("--env") + 1 < len(args) else ""
         return ("safe", "") if env == "local" else ("block", "ms-workspace http run only against --env local")

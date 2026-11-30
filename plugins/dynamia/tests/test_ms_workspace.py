@@ -981,6 +981,35 @@ class TestDynamiaLayout(unittest.TestCase):
         self.assertOk(self.ws.ms("status", cwd=self.ws.project))
 
 
+# ------------------------------------------------------------------ mysql reference
+class TestMysqlRef(Base):
+    def test_set_list_show_and_rm_keep_the_rest_of_the_file(self):
+        self.ws.cfg.write_text("# my notes\n" + self.ws.cfg.read_text() + "\n# tail comment\n")
+        self.assertOk(self.ws.ms("mysql", "set", "local_dev"))
+        self.assertOk(self.ws.ms("mysql", "set", "app_local", "--repo", "app"))
+        self.assertOk(self.ws.ms("mysql", "set", "other"))
+        text = self.ws.cfg.read_text()
+        self.assertTrue(text.startswith("# my notes\n"))
+        self.assertIn("# tail comment", text)
+        self.assertEqual(text.count("connection ="), 2, "setting again replaces the line")
+        listing = self.ws.ms("mysql", "list").stdout
+        self.assertIn("all            other", listing)
+        self.assertIn("app            app_local", listing)
+        self.assertEqual(self.ws.ms("mysql", "show", "--repo", "app").stdout.strip(), "app_local")
+        self.assertEqual(self.ws.ms("mysql", "show", "--repo", "lib").stdout.strip(), "other", "a repo falls back to the workspace")
+        self.assertIn("other", self.ws.ms("context").stdout)
+        self.assertOk(self.ws.ms("mysql", "rm", "--repo", "app"))
+        self.assertOk(self.ws.ms("mysql", "rm"))
+        self.assertNotIn("[mysql]", self.ws.cfg.read_text())
+        self.assertIn("absent", self.ws.ms("mysql", "rm").stdout)
+        self.assertNotEqual(self.ws.ms("mysql", "show").returncode, 0)
+
+    def test_refuses_bad_names_and_unknown_repos(self):
+        for args in (("set", 'a"b'), ("set", "a b"), ("set",), ("set", "x", "--repo", "nope")):
+            self.assertNotEqual(self.ws.ms("mysql", *args).returncode, 0, args)
+        self.assertNotIn("mysql", self.ws.cfg.read_text())
+
+
 # ------------------------------------------------------------------ dev-env
 class TestDevEnv(Base):
     def toml(self):

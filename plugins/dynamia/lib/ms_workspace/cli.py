@@ -36,7 +36,8 @@ Usage:
   ms-workspace insights [--days N] [--json]  what the log says: slow/flaky tests, time and plan usage per batch
   ms-workspace tokens [--days N] [--json]    token audit of the Claude Code sessions run inside this workspace
   ms-workspace dev-env [list|add NAME=value|rm NAME] [--repo R]   development variables in workspace.toml, applied to test/e2e/setup commands
-  ms-workspace project [dir]                 JSON: inside a git repo? workspace layout? CLAUDE.md the repo's own?
+  ms-workspace mysql [list|set NAME|rm|show] [--repo R]   relate a saved dynamia-mysql connection name to the workspace or a repo
+  ms-workspace project [dir]                JSON: inside a git repo? workspace layout? CLAUDE.md the repo's own?
   ms-workspace exclude [dir]                 add .dynamia/ to the repo's .git/info/exclude (local, nothing tracked)
   ms-workspace migrate [--yes]               move an older layout into .dynamia/, or clones left inside .dynamia/workspace/ out to the project (dry run without --yes)
   ms-workspace setup-hooks [--dry-run] [--remove] [--project]   merge the ms-* hooks and status line into settings.json
@@ -166,6 +167,9 @@ def _dispatch(cmd: str, args: list[str]) -> int:
     if cmd == "dev-env":
         from .devenv import cmd_dev_env
         return cmd_dev_env(Workspace.load(), args)
+    if cmd == "mysql":
+        from .mysqlref import cmd_mysql
+        return cmd_mysql(Workspace.load(), args)
     if cmd == "setup-hooks":
         from .setup import cmd_setup_hooks
         return cmd_setup_hooks(args)

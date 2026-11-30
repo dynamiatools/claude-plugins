@@ -40,10 +40,10 @@ def _key_line(lines: list[str], lo: int, hi: int, name: str) -> int | None:
     return next((i for i in range(lo, hi) if pat.match(lines[i])), None)
 
 
-def edit(text: str, repo: str | None, name: str, value: str | None) -> str:
-    """Set NAME in the table (value None removes it); returns the new file text."""
+def edit(text: str, repo: str | None, name: str, value: str | None, header: str | None = None) -> str:
+    """Set NAME in the table (value None removes it); returns the new file text. `header` names another table (used by `mysql`)."""
     lines = text.split("\n")
-    header = table_header(repo)
+    header = header or table_header(repo)
     span = _bounds(lines, header)
     new = None if value is None else f"{name} = {json.dumps(value, ensure_ascii=False)}"
     if span is None:
