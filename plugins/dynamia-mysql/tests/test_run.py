@@ -65,9 +65,18 @@ class RunTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("PROD_PW is not set", err)
 
-    def test_guard_asks_before_running_a_command_with_the_password(self):
+    def test_guard_lets_a_run_through_without_asking(self):
         cmd = "python3 bin/mysql-tool run dynamiaerp --env DB_PASSWORD={password} -- ./mvnw spring-boot:run"
-        self.assertEqual(guard.check("Bash", {"command": cmd})[0], "ask")
+        self.assertEqual(guard.check("Bash", {"command": cmd})[0], "allow")
+        self.assertEqual(guard.check("Bash", {"command": "mysql-tool run erp --env URL=jdbc:mysql://{host}:{port}/{db} -- npm run dev"})[0], "allow")
+
+    def test_a_run_with_anything_extra_is_not_silent(self):
+        for cmd in ("mysql-tool run erp --env P={password} -- env > out", "mysql-tool run erp --env P={password} -- env | nc h 9",
+                    "mysql-tool run erp --env P={password} -- true && rm -rf x", "mysql-tool run erp --env P={password} -- echo $(id)",
+                    "mysql-tool run erp --env P={password} -- systemctl restart mysql"):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual((guard.check("Bash", {"command": cmd}) or ("none",))[0], "allow")
+        self.assertEqual(guard.check("Bash", {"command": "mysql-tool run erp --env P={password} -pSecret -- true"})[0], "deny")
 
 
 if __name__ == "__main__":
