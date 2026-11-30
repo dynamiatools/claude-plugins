@@ -9,6 +9,7 @@ argument-hint: "status | notes [repo]"
 ```bash
 ms-workspace release status [repo]   # commits waiting, by type, authors, diffstat, breaking changes, hotfix drift
 ms-workspace release notes [repo]    # markdown grouped by commit type
+ms-workspace release notes [repo] --ref main --since last-tag --body   # notes for a GitHub Release (commits since the last tag)
 ```
 
 ## Steps

@@ -2,6 +2,7 @@
 
     ms-workspace release status [repo] [--fetch]
     ms-workspace release notes [repo] [--to qa] [--max 60]     markdown grouped by commit type
+    ms-workspace release notes [repo] --ref main --since last-tag --body   notes for a GitHub Release
 
 Release branches come from `release = ["qa", "main"]` in workspace.toml. Read-only apart from the optional fetch.
 """
@@ -95,16 +96,57 @@ def cmd_status(ws: Workspace, args: list[str]) -> int:
     return 0
 
 
+def areas(directory, frm: str, to: str, top: int = 6) -> list[tuple[str, int]]:
+    """Top-level folders touched by frm..to with their file counts (a cheap map of where the change is)."""
+    out = git_out(directory, "diff", "--name-only", f"{frm}...{to}")
+    counts: dict[str, int] = {}
+    for line in out.splitlines():
+        key = line.split("/", 1)[0] if "/" in line else "(root)"
+        counts[key] = counts.get(key, 0) + 1
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:top]
+
+
+def render(rows: list[dict], limit: int, level: str = "###") -> list[str]:
+    """Breaking changes first, then one section per commit type; every type gets a share of the lines."""
+    out: list[str] = []
+    if any(c["breaking"] for c in rows):
+        out += [f"{level} Breaking changes", ""] + [f"- {c['subject']} ({c['hash']})" for c in rows if c["breaking"]] + [""]
+    groups = [(title, [c for c in rows if c["kind"] == kind]) for kind, title in TYPES + [("other", "Other")]]
+    groups = [(t, g) for t, g in groups if g]
+    per_group = max(3, limit // max(1, len(groups)))
+    for title, group in groups:
+        out += [f"{level} {title} ({len(group)})", ""] + [f"- {c['text']}{' **BREAKING**' if c['breaking'] else ''} ({c['hash']})" for c in group[:per_group]]
+        if len(group) > per_group:
+            out.append(f"- ... and {len(group) - per_group} more")
+        out.append("")
+    return out
+
+
 def cmd_notes(ws: Workspace, args: list[str]) -> int:
-    to, limit, names, it = None, 60, [], iter(args)
+    """release notes [repo] [--to BRANCH] [--max N] | [--since last-tag|REF --ref BRANCH] [--body]
+
+    Default: what waits to go from the base to a release branch. With --since, the commits in REF..--ref (default the
+    base), which is what a GitHub Release needs: --ref main --since last-tag. --body prints only the markdown.
+    """
+    to, since, head, limit, body, names, it = None, None, None, 60, False, [], iter(args)
     for a in it:
-        if a == "--to":
-            to = next(it, None)
+        if a in ("--to", "--since", "--ref"):
+            v = next(it, None)
+            if v is None:
+                die(f"release notes: {a} needs a value")
+            if a == "--to":
+                to = v
+            elif a == "--since":
+                since = v
+            else:
+                head = v
         elif a == "--max":
             try:
                 limit = int(next(it))
             except (StopIteration, ValueError):
                 die("--max needs a number")
+        elif a == "--body":
+            body = True
         elif a.startswith("-"):
             die(f"release notes: unknown option {a}")
         else:
@@ -112,27 +154,41 @@ def cmd_notes(ws: Workspace, args: list[str]) -> int:
     repos = targets(ws, names[0] if names else None)
     for r in repos:
         d, base = ws.repo_dir(r), ws.base(r)
-        rel = to or (ws.repo_cfg(r).get("release") or [None])[0]
-        if not rel:
-            print(f"{r}: no release branch configured")
-            continue
-        base_ref, rel_ref = ref(d, base), ref(d, rel)
-        if not base_ref or not rel_ref:
-            die(f"{r}: cannot find {base} or {rel}")
-        pending = commits(d, rel_ref, base_ref)
-        print(f"## {r}: {base} -> {rel} ({len(pending)} change(s))")
+        if since:
+            top = ref(d, head or base)
+            if not top:
+                die(f"{r}: cannot find {head or base}")
+            frm = since
+            if since == "last-tag":
+                frm = git_out(d, "describe", "--tags", "--abbrev=0", top)
+                if not frm:
+                    die(f"{r}: no tag reachable from {top}; pass --since <ref>")
+            elif not git_ok(d, "rev-parse", "--verify", "--quiet", since):
+                die(f"{r}: unknown ref '{since}'")
+            title, lo, hi = f"{r}: {frm} -> {head or base}", frm, top
+        else:
+            rel = to or (ws.repo_cfg(r).get("release") or [None])[0]
+            if not rel:
+                print(f"{r}: no release branch configured")
+                continue
+            base_ref, rel_ref = ref(d, base), ref(d, rel)
+            if not base_ref or not rel_ref:
+                die(f"{r}: cannot find {base} or {rel}")
+            title, lo, hi = f"{r}: {base} -> {rel}", rel_ref, base_ref
+        pending = commits(d, lo, hi)
+        if not body:
+            print(f"## {title} ({len(pending)} change(s))")
         if not pending:
-            print("Nothing to promote.")
+            print("Nothing to promote." if not since else "No commits since that point.")
             continue
-        groups = [(title, [c for c in pending if c["kind"] == kind]) for kind, title in TYPES + [("other", "Other")]]
-        groups = [(t, g) for t, g in groups if g]
-        per_group = max(3, limit // len(groups))   # every kind of change gets a share of the lines, not just the first kinds
-        for title, group in groups:
-            print(f"\n### {title} ({len(group)})")
-            for c in group[:per_group]:
-                print(f"- {c['text']}{' **BREAKING**' if c['breaking'] else ''} ({c['hash']})")
-            if len(group) > per_group:
-                print(f"- ... and {len(group) - per_group} more")
+        stat = git_out(d, "diff", "--shortstat", f"{lo}...{hi}")
+        where = ", ".join(f"{k} ({n})" for k, n in areas(d, lo, hi))
+        authors = sorted({c["author"] for c in pending})
+        print(f"{len(pending)} commit(s) by {len(authors)} author(s)" + (f", {stat.strip()}" if stat else "") + ".")
+        if where:
+            print(f"Most touched: {where}.")
+        print()
+        print("\n".join(render(pending, limit)).rstrip())
     return 0
 
 
@@ -142,4 +198,4 @@ def cmd_release(ws: Workspace, args: list[str]) -> int:
         return cmd_status(ws, rest)
     if sub == "notes":
         return cmd_notes(ws, rest)
-    die("usage: release status [repo] [--fetch] | release notes [repo] [--to BRANCH] [--max N]")
+    die("usage: release status [repo] [--fetch] | release notes [repo] [--to BRANCH | --since last-tag|REF [--ref BRANCH]] [--max N] [--body]")
