@@ -117,8 +117,9 @@ def cmd_doctor(ws: Workspace | None) -> int:
     if ws is None:
         print("(no workspace.toml here: checking general tools only)")
     print("Tools:")
-    for t in ("git", "jq", "python3", "gh"):
+    for t in ("git", "python3", "gh"):
         want(t)
+    ok("jq") if shutil.which("jq") else warn("jq (optional: only the tmux-session and workspace-init scripts use it; the status line does not)")
     ok("python >= 3.11") if sys.version_info >= (3, 11) else miss("python >= 3.11 (tomllib)")
     ok("claude") if shutil.which("claude") else warn("claude not in PATH")
     ok("tmux") if shutil.which("tmux") else warn("tmux (needed by dynamia:tmux-session)")

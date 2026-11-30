@@ -116,7 +116,7 @@ run find "$REPO_DIR/bin" -type f -exec chmod +x {} +
 # Tooling check: warn only, never fail.
 say ""
 say "Checking tools:"
-for bin in git jq tmux gh node; do
+for bin in git tmux gh node; do
   if command -v "$bin" >/dev/null 2>&1; then say "  ok       $bin"
   else say "  MISSING  $bin"; fi
 done

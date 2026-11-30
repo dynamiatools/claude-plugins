@@ -5829,8 +5829,6 @@ class TestThanos(Base):
         self.assertEqual(self.bash("ssh prod", d / "lib").returncode, 2, "strict again")
 
     def test_the_status_line_shows_the_flash_badge_between_flash_on_and_off(self):
-        if not shutil.which("jq"):
-            self.skipTest("jq missing")
         d = self.start()
         sl = str(REPO / "bin" / "ms-statusline")
 
@@ -5846,8 +5844,6 @@ class TestThanos(Base):
         self.assertEqual(self.ws.ms("flash", "on").returncode, 2)
 
     def test_the_status_line_shows_the_purple_badge_only_while_the_mission_works(self):
-        if not shutil.which("jq"):
-            self.skipTest("jq missing")
         d = self.start()
         sl = str(REPO / "bin" / "ms-statusline")
 
