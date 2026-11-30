@@ -98,6 +98,9 @@ def cmd_context(ws: Workspace | None) -> int:
     from .memory import context_lines
     for l in context_lines(ws):
         print(l)
+    from .mysqlref import context_lines as mysql_lines
+    for l in mysql_lines(ws):
+        print(l)
     print("Recent actions:")
     buf = io.StringIO()
     with redirect_stdout(buf):

@@ -220,6 +220,16 @@ ms-workspace dev-env list [--show|--json]  /  rm NAME [--repo R]   # names that 
 
 Three ways in: `/dynamia:dev-env` (Claude asks which variables and registers them), the `ms-workspace` commands above, and the **dev-env panel**, a mod of this plugin: `/dynamia-env-panel` opens a pane (terminal and desktop, 110+ columns) with the current variables, fields for NAME and value, a repo picker and Add / remove buttons; `/dynamia-env-panel NAME=value [repo]`, `/dynamia-env-panel rm NAME [repo]` and `/dynamia-env-panel list` work everywhere, including the mobile app, which has no input fields yet. The mod is `hooks/register.tsx` (named in `hooks/hooks.json` under `modules`, next to the command hooks); it only calls `ms-workspace dev-env`, which stays the single writer of the file. Two more panels from the same mod (`hooks/panels.tsx`): `/dynamia-logs-panel` shows the latest `ms-workspace log` actions with a Refresh button, and `/dynamia-memory-panel` browses the memory notes, adds one (type + text) and forgets one with ✕.
 
+## MySQL connection reference
+
+A workspace, or one repo, can name a saved MySQL connection, so agents know which database belongs to the project. Only the name is stored in `.dynamia/workspace.toml`, never a host or a password: `[mysql] connection = "local_dev"` for every repo, `[repos.<r>.mysql] connection = "erp_local"` for one (wins). The connection itself is made with the `dynamia-mysql` plugin (`mysql-tool conn-add`, `/dynamia-mysql:connect`). This plugin does not check that the connection exists or that `dynamia-mysql` is installed: without it the reference is just a note, and nothing else changes. With a reference set, `ms-workspace context` prints it at session start.
+
+```bash
+ms-workspace mysql set local_dev               # every repo
+ms-workspace mysql set erp_local --repo erp    # one repo
+ms-workspace mysql list [--json]  /  show [--repo R]  /  rm [--repo R]
+```
+
 ## Hooks
 
 With the plugin, the hooks load from `hooks/hooks.json` (paths use `${CLAUDE_PLUGIN_ROOT}`), so nothing is copied into `settings.json` except the status line and permissions: `/dynamia:setup` (or `ms-workspace setup-hooks --plugin-root <plugin folder> [--dry-run] [--remove] [--project]`) does that, and removes an older copy of the hooks so they do not run twice. Without the plugin, `ms-workspace setup-hooks` merges `settings/hooks.example.json` instead: idempotent, keeps every other hook, permission and setting, keeps a status line someone else configured, writes a timestamped backup. It adds `handoff --hook` (PreCompact, Stop, SessionEnd), `notify --hook` (Notification), `guard` and `readguard` (PreToolUse on Bash and Read), `outguard` (PostToolUse on Bash), `images capture` (Stop, SessionEnd), `context` and `setupcheck` (SessionStart), `readguard --reset` (SessionStart after `/clear` or a compaction), `ms-statusline` and the permission rules above. `install.sh` never edits your `settings.json` by itself.
