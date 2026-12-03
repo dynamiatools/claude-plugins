@@ -13,12 +13,12 @@
 # this script then only links bin/ and CLAUDE.md, and removes old skill/agent links.
 #
 # Environment:
-#   CLAUDE_HOME   target config dir (default: ~/.claude)
+#   CLAUDE_HOME   target config dir (default: $CLAUDE_CONFIG_DIR, else ~/.claude)
 #   BIN_DIR       where bin/* tools are linked (default: ~/.local/bin)
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CLAUDE_HOME="${CLAUDE_HOME:-$HOME/.claude}"
+CLAUDE_HOME="${CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 BACKUP_DIR="$CLAUDE_HOME/backups/my-claude-$(date +%Y%m%d-%H%M%S)"
 

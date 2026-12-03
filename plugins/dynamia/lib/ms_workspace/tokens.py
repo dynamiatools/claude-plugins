@@ -7,7 +7,7 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .core import Workspace, die
+from .core import Workspace, claude_home, die
 
 
 def fmt(n: float) -> str:
@@ -86,7 +86,7 @@ def read_session(path: Path, ws: Workspace) -> dict | None:
 
 
 def audit(ws: Workspace, days: float, projects: Path | None = None) -> dict:
-    projects = projects or Path(os.environ.get("HOME", "~")).expanduser() / ".claude" / "projects"
+    projects = projects or claude_home() / "projects"
     cutoff = time.time() - days * 86400
     sessions = [s for f in sorted(projects.glob("*/*.jsonl")) if f.stat().st_mtime >= cutoff
                 for s in [read_session(f, ws)] if s]

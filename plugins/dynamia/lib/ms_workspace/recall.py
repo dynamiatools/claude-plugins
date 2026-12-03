@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from .core import Workspace, die, int_arg
+from .core import Workspace, claude_home, die, int_arg
 from .gate import ASSIGNMENT, SECRET_PATTERNS
 
 REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
@@ -72,7 +72,7 @@ def in_workspace(path: Path, ws: Workspace) -> bool:
 
 
 def index_sessions(ws: Workspace, con: sqlite3.Connection, days: float) -> int:
-    projects = Path(os.environ.get("HOME", "~")).expanduser() / ".claude" / "projects"
+    projects = claude_home() / "projects"
     cutoff, added = time.time() - days * 86400, 0
     for f in sorted(projects.glob("*/*.jsonl")):
         try:

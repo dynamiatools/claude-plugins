@@ -23,6 +23,10 @@ REPO = Path(__file__).resolve().parent.parent
 BIN = os.environ.get("MS_WORKSPACE_BIN", str(REPO / "bin" / "ms-workspace"))
 STATUSLINE = str(REPO / "bin" / "ms-statusline")
 
+# The tests use a private HOME: the config folder of whoever runs them must not leak in.
+os.environ.pop("CLAUDE_HOME", None)
+os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 )
@@ -5918,6 +5922,16 @@ class TestNonUtf8GitOutput(unittest.TestCase):
             f.write_bytes("accion=Acci\u00f3n 2\n".encode("latin-1"))
             out = git(d, "diff", "--unified=0", "--no-color").stdout
             self.assertIn("accion=Acci", out)
+
+
+class ConfigDirTest(unittest.TestCase):
+    def test_setup_follows_claude_config_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {**os.environ, "HOME": tmp, "BIN_DIR": f"{tmp}/b"}
+            for env, want in (({}, ".claude"), ({"CLAUDE_CONFIG_DIR": f"{tmp}/acc"}, "acc"),
+                              ({"CLAUDE_CONFIG_DIR": f"{tmp}/acc", "CLAUDE_HOME": f"{tmp}/over"}, "over")):
+                r = run([BIN, "setup-hooks", "--dry-run"], cwd=tmp, env={**base, **env})
+                self.assertIn(f"{tmp}/{want}/settings.json", r.stdout, r.stderr)
 
 
 if __name__ == "__main__":

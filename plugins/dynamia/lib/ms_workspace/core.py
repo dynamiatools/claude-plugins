@@ -40,6 +40,13 @@ def git_out(cwd, *args) -> str:
     return r.stdout.strip()
 
 
+# ------------------------------------------------------------------- Claude Code config
+def claude_home() -> Path:
+    """Claude Code's config folder: CLAUDE_HOME (explicit override), else CLAUDE_CONFIG_DIR (a second account), else ~/.claude."""
+    override = os.environ.get("CLAUDE_HOME") or os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(override) if override else Path(os.environ.get("HOME", "~")).expanduser() / ".claude"
+
+
 # ------------------------------------------------------------------- workspace
 def find_workspace_root(start: str | None = None) -> Path | None:
     """The workspace folder: <project>/.dynamia/workspace when <project>/.dynamia/workspace.toml exists,

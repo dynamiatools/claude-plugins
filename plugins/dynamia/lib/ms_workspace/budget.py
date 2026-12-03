@@ -8,7 +8,7 @@ import re
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from .core import Workspace, die
+from .core import Workspace, claude_home, die
 
 LISTING_CAP = 1536  # characters of description + when_to_use that Claude Code keeps per skill
 
@@ -19,10 +19,6 @@ def est(text: str) -> int:
 
 def home_dir() -> Path:
     return Path(os.environ.get("HOME", "~")).expanduser()
-
-
-def claude_home() -> Path:
-    return Path(os.environ.get("CLAUDE_HOME") or home_dir() / ".claude")
 
 
 def frontmatter(path: Path) -> dict:
@@ -125,7 +121,7 @@ def collect(cwd: Path, ws: Workspace | None) -> tuple[list[dict], list[dict], li
         always.append({"group": "hooks", "name": "ms-workspace context (SessionStart)", "tokens": est(buf.getvalue()), "path": "", "note": ""})
     servers: list[str] = []
     try:
-        cfg = json.loads((home_dir() / ".claude.json").read_text())
+        cfg = json.loads((Path(os.environ.get("CLAUDE_CONFIG_DIR") or home_dir()) / ".claude.json").read_text())
         servers = sorted(set(cfg.get("mcpServers", {})) | set((cfg.get("projects", {}).get(str(cwd), {}) or {}).get("mcpServers", {})))
     except (OSError, ValueError):
         pass

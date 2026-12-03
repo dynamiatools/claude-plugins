@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .core import int_arg, Workspace, die
+from .core import int_arg, Workspace, claude_home, die
 
 EXT = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 
@@ -148,7 +148,7 @@ def capture(args: list[str]) -> int:
 
 def backfill(ws: Workspace) -> int:
     total = 0
-    projects = Path(os.environ.get("HOME", "~")).expanduser() / ".claude" / "projects"
+    projects = claude_home() / "projects"
     for f in sorted(projects.glob("*/*.jsonl")):
         cwd = ""
         with open(f, errors="replace") as fh:

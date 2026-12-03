@@ -8,7 +8,7 @@ import shutil
 import time
 from pathlib import Path
 
-from .core import die
+from .core import claude_home, die
 
 LEGACY_ASK = ["Bash(ms-workspace ship:*)", "Bash(ms-workspace clean:*)"]  # now allowed; the guard hook asks only when it matters
 LEGACY_ALLOW = ["Bash(ms-workspace:*)"]  # earlier, too broad rule: it auto-approved ship, clean and env
@@ -18,7 +18,7 @@ SOURCE = Path(__file__).resolve().parents[2] / "settings" / "hooks.example.json"
 def settings_path(project: bool = False) -> Path:
     if project:
         return Path.cwd() / ".claude" / "settings.json"
-    return Path(os.environ.get("CLAUDE_HOME") or Path(os.environ.get("HOME", "~")).expanduser() / ".claude") / "settings.json"
+    return claude_home() / "settings.json"
 
 
 def our_commands(src: dict) -> set[str]:
@@ -146,10 +146,6 @@ MD_FILE = "DYNAMIA.md"
 BIN_NAMES = ("ms-workspace", "ms-statusline")
 
 
-def claude_home() -> Path:
-    return settings_path().parent
-
-
 def bin_dir() -> Path:
     return Path(os.environ.get("BIN_DIR") or Path(os.environ.get("HOME", "~")).expanduser() / ".local" / "bin")
 
@@ -161,7 +157,7 @@ def _backup(path: Path, report: list[str]) -> None:
 
 
 def global_md(root: Path, dry: bool, undo: bool) -> list[str]:
-    """Copy the repo's global instructions to ~/.claude/DYNAMIA.md and import them from ~/.claude/CLAUDE.md with one
+    """Copy the repo's global instructions to <config dir>/DYNAMIA.md and import them from <config dir>/CLAUDE.md with one
     @DYNAMIA.md line inside a marked block; the rest of CLAUDE.md is yours. The copy keeps the import path stable across plugin updates."""
     home = claude_home()
     target, doc, report = home / "CLAUDE.md", home / MD_FILE, []

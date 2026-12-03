@@ -10,6 +10,8 @@ allowed-tools: Bash(ms-workspace doctor:*), Bash(ms-workspace --help:*)
 
 A plugin ships skills, agents, hooks and `bin/`, but it cannot set `statusLine` or `permissions`, load a global `CLAUDE.md` or put tools in your shell PATH. This skill does that part: it merges `settings/hooks.example.json` into a settings file and, with `--global`, copies the plugin's `CLAUDE.md` to `~/.claude/DYNAMIA.md` and adds an `@DYNAMIA.md` import line to `~/.claude/CLAUDE.md` between `dynamia:begin/end` markers (the rest of your file stays untouched; a backup is written first; a link to the repo file is replaced, never written through) and puts `ms-workspace` and `ms-statusline` in `~/.local/bin` as small launchers that run the newest installed plugin version (the status line uses them too), so a plugin update needs no new setup. The merge is idempotent, keeps every other hook, permission and setting, keeps a status line that someone else configured, and writes a timestamped backup before changing anything.
 
+Config folder: every `~/.claude` path here means `$CLAUDE_CONFIG_DIR` when it is set (a second account), and `CLAUDE_HOME` overrides both; the preview prints the real paths. The `~/.local/bin` launchers are shared and pick the plugin of the running account. Usage data is cached in `~/.cache/ms-workspace` for every account: give each its own with `MS_CACHE_DIR`.
+
 Scope: `~/.claude/settings.json` by default, or the current project's `.claude/settings.json` with `--project`.
 
 ## Steps

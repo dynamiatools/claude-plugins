@@ -8,7 +8,7 @@ Details for people who use or change the plugin. The short guide (the workflow, 
 - It is idempotent and uses symlinks, so this repo stays the single source of truth.
 - Files that already exist are moved to `~/.claude/backups/my-claude-<timestamp>/`, never deleted. Your own `~/.claude/CLAUDE.md` is replaced by the one in this repo (backed up first).
 - `--legacy` also links skills and agents into `~/.claude`, for use without the plugin (the skills then have no `dynamia:` prefix and the hooks come from `/dynamia:setup` without `--plugin-root`).
-- `--uninstall` removes only links that point to this repo. `CLAUDE_HOME` and `BIN_DIR` redirect the targets (defaults `~/.claude` and `~/.local/bin`; make sure `BIN_DIR` is in your `PATH`).
+- `--uninstall` removes only links that point to this repo. `CLAUDE_HOME` and `BIN_DIR` redirect the targets (defaults `$CLAUDE_CONFIG_DIR` or `~/.claude`, and `~/.local/bin`; `ms-workspace` resolves the Claude config folder the same way; accounts that should not share usage data need their own `MS_CACHE_DIR`; make sure `BIN_DIR` is in your `PATH`).
 ## The batch workflow
 
 Everything stays local until `ship`. Agents commit locally and never push.
