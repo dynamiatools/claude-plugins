@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = str(ROOT / "bin" / "toolchain")
 sys.path.insert(0, str(ROOT / "lib"))
+import containers  # noqa: E402
 import toolchain as tc  # noqa: E402
 
 SYSTEM, ARCH = tc.platform_ids()
@@ -485,6 +486,34 @@ class TestWindowsRules(unittest.TestCase):
             self.assertEqual(tc.default_shell(), "powershell")
         with mock.patch.dict(os.environ, {"MSYSTEM": "MINGW64"}):
             self.assertEqual(tc.default_shell(), "sh")
+
+
+class TestContainers(unittest.TestCase):
+    def test_wsl_output_in_utf16_is_decoded_and_parsed(self):
+        table = ["  NAME            STATE           VERSION", "* Ubuntu-24.04    Running         2",
+                 "  docker-desktop  Stopped         2", "  Old Distro      Stopped         1"]
+        raw = ("\r\n".join(table) + "\r\n").encode("utf-16-le")
+        rows = containers.parse_wsl_list(containers.decode_wsl(raw))
+        self.assertEqual([(r["name"], r["state"], r["version"], r["default"]) for r in rows],
+                         [("Ubuntu-24.04", "Running", 2, True), ("docker-desktop", "Stopped", 2, False), ("Old Distro", "Stopped", 1, False)])
+        self.assertEqual(containers.parse_wsl_list(containers.decode_wsl(b"plain text, no table")), [])
+
+    def test_detect_reports_each_engine_and_never_installs(self):
+        def fake_which(name):
+            return f"/bin/{name}" if name in ("docker", "apt-get") else None
+        with mock.patch("shutil.which", side_effect=fake_which), mock.patch.object(containers, "_run", return_value=b"Docker version 27.0.1, build x\n"), \
+                mock.patch.object(sys, "platform", "linux"):
+            out = containers.detect()
+        self.assertEqual(out[0], "docker   Docker version 27.0.1, build x")
+        self.assertIn("podman   not installed", out)
+        self.assertIn("kiri     not installed", out)
+        self.assertEqual(out[-1], "packages apt-get")
+
+    def test_cli_runs_containers_detect(self):
+        r = subprocess.run([sys.executable, TOOL, "containers", "detect"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for name in ("docker", "podman", "kiri"):
+            self.assertIn(name, r.stdout)
 
 
 class TestSkills(unittest.TestCase):

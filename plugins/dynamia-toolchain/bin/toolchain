@@ -11,6 +11,7 @@
   toolchain TOOL env --unload [NAME]                    lines that unload it again
   toolchain TOOL run NAME -- COMMAND...                 run one command with that tool first in PATH (and JAVA_HOME, GOROOT, ...)
   toolchain TOOL remove NAME [--where ...] --yes        delete an installed version
+  toolchain containers detect                           what Docker, Podman, Kiri, WSL 2 and winget exist here (read-only; the containers skill installs)
   toolchain android sdk PACKAGE...                      sdkmanager on the installed SDK (the licenses are accepted by the user, never here)
 
 Folders: jdk -> ~/.jdks, everything else -> ~/.toolchains/<tool>; with --project <repo>/.jdks or <repo>/.toolchains/<tool>.
@@ -161,6 +162,10 @@ ACTIONS = {"available": cmd_available, "install": cmd_install, "list": cmd_list,
 
 
 def main(argv):
+    if argv[:2] == ["containers", "detect"]:
+        import containers
+        print("\n".join(containers.detect()))
+        return 0
     if argv[:1] == ["tools"]:
         cmd_tools(argv[1:])
         return 0

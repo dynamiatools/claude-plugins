@@ -1,6 +1,6 @@
 # dynamia-toolchain
 
-Download, check and switch the tools a project needs, from one place and without a version manager: **JDKs of any distribution, Node.js (with npm), Maven, Gradle, Go, Rust (cargo) and the Android SDK**.
+Download, check and switch the tools a project needs, from one place and without a version manager: **JDKs of any distribution, Node.js (with npm), Maven, Gradle, Go, Rust (cargo) and the Android SDK**, and it guides the install of **Docker, Podman and Kiri**.
 
 Everything comes from the tool's official site and is installed only when the checksum that site publishes matches. Nothing edits your shell files or your own `~/.cargo`, `~/.nvm` and similar folders.
 
@@ -21,6 +21,7 @@ Everything comes from the tool's official site and is installed only when the ch
 | `/dynamia-toolchain:gradle` | Gradle |
 | `/dynamia-toolchain:go` | Go |
 | `/dynamia-toolchain:rust` | cargo and rustc through the official `rustup-init`, in a folder of their own |
+| `/dynamia-toolchain:containers` | Docker, Podman or Kiri on Windows or inside WSL 2 (and Linux, macOS): detects what exists, asks where to install it, and confirms every step that changes the system |
 | `/dynamia-toolchain:android` | Android SDK command-line tools, then the packages you need; the user accepts the licenses |
 
 ## Where things go
@@ -37,12 +38,17 @@ python3 bin/toolchain jdk available
 python3 bin/toolchain jdk install temurin 21           # a major, "lts" or a full version
 python3 bin/toolchain node install lts --project
 python3 bin/toolchain go list
+python3 bin/toolchain containers detect                # Docker, Podman, Kiri, WSL 2 and winget: read-only
 eval "$(python3 bin/toolchain jdk env temurin-21.0.5)"  # load it into your shell (env --unload undoes it); in PowerShell: ... env NAME --shell powershell | Invoke-Expression
 python3 bin/toolchain maven run maven-3.9.9 -- mvn -v   # or just for one command
 python3 bin/toolchain android sdk 'platform-tools' 'platforms;android-35'
 ```
 
 Claude Code starts a fresh shell for every command, so for its own commands use `run` (nest it to combine tools: `jdk run NAME -- python3 bin/toolchain maven run NAME -- mvn -v`) and give you the `env` line for your terminal.
+
+## Containers
+
+Docker, Podman and Kiri are not a folder in your home: they install services, can need WSL 2 and administrator rights. The `containers` skill never installs by itself: it runs `containers detect`, asks which engine and, on Windows, whether it goes in **Windows** or inside a **WSL 2** distribution, shows the exact commands (`winget`, the distro's package manager or the official script, saved and shown before it runs) and runs them one at a time after you say yes. Kiri is beta and its Windows installer was not downloadable yet when this was written.
 
 ## Notes
 
