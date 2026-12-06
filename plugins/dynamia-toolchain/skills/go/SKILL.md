@@ -21,5 +21,5 @@ Official builds from go.dev, checked against the sha256 in its download index. F
 
 - `python3 ${CLAUDE_PLUGIN_ROOT}/bin/toolchain go run NAME -- go build ./...` puts that Go first in `PATH` and sets `GOROOT`.
 - Check: `python3 ${CLAUDE_PLUGIN_ROOT}/bin/toolchain go list`. Remove: `python3 ${CLAUDE_PLUGIN_ROOT}/bin/toolchain go remove NAME --yes` after the user confirms.
-- Linux and macOS only (x64 and arm64). Everything downloads over https from the tool's official site, and a checksum mismatch installs nothing.
+- Linux, macOS and Windows (x64 and arm64). On Windows `python3` may be missing: use `python` or `py -3`, and `--shell powershell` (the default there) for `env`; pass `--shell sh` in Git Bash. Everything downloads over https from the tool's official site, and a checksum mismatch installs nothing.
 - The tool does not edit shell startup files, `PATH` outside the command it runs, or the user's own `~/.cargo`, `~/.nvm` or similar folders.

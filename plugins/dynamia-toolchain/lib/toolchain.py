@@ -14,6 +14,8 @@ import platform
 import re
 import shlex
 import shutil
+import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -42,11 +44,21 @@ def valid_name(kind: str, value: str) -> str:
 
 
 # ---------------------------------------------------------------- platform
-def platform_ids() -> tuple[str, str]:
-    """(os, cpu) in the words Foojay uses: linux|macos and x64|aarch64."""
-    system = {"linux": "linux", "darwin": "macos"}.get(sys.platform)
+def host_os() -> str:
+    """linux, macos or windows. A function, so tests can pretend to be another system."""
+    system = {"linux": "linux", "darwin": "macos", "win32": "windows"}.get(sys.platform)
     if not system:
-        die(f"unsupported operating system: {sys.platform} (Linux and macOS only)")
+        die(f"unsupported operating system: {sys.platform} (Linux, macOS and Windows only)")
+    return system
+
+
+def is_windows() -> bool:
+    return host_os() == "windows"
+
+
+def platform_ids() -> tuple[str, str]:
+    """(os, cpu) in the words Foojay uses: linux|macos|windows and x64|aarch64."""
+    system = host_os()
     machine = platform.machine().lower()
     arch = {"x86_64": "x64", "amd64": "x64", "arm64": "aarch64", "aarch64": "aarch64"}.get(machine)
     if not arch:
@@ -132,24 +144,42 @@ def safe_extract(archive: Path, dest: Path) -> None:
         with zipfile.ZipFile(archive) as z:
             for n in z.namelist():
                 p = Path(n)
-                if p.is_absolute() or ".." in p.parts:
+                if p.is_absolute() or p.anchor or ".." in p.parts:
                     die(f"unsafe path in the archive: {n}")
             z.extractall(dest)
             for info in z.infolist():   # zipfile drops permissions: restore them, or bin/gradle would not run
                 mode = (info.external_attr >> 16) & 0o777
-                if mode and not info.is_dir():
+                if mode and not info.is_dir() and not is_windows():
                     os.chmod(dest / info.filename, mode)
     else:
         die("the download is not a tar or zip archive")
 
 
+WIN_EXT = (".exe", ".cmd", ".bat")   # Windows runs bin/mvn.cmd, bin/gradle.bat, bin/java.exe: a marker names the file without its extension
+
+
+def marker_file(folder: Path, marker: str) -> Path | None:
+    """The file `marker` names under `folder` (with an .exe, .cmd or .bat extension on Windows), or None."""
+    for name in [marker] + ([marker + e for e in WIN_EXT] if is_windows() else []):
+        if (folder / name).is_file():
+            return folder / name
+    return None
+
+
+def rmtree(path: Path) -> None:
+    """shutil.rmtree that also removes the read-only files Windows refuses to delete."""
+    def fix(func, p, *_):
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    shutil.rmtree(path, **({"onexc": fix} if sys.version_info >= (3, 12) else {"onerror": fix}))
+
+
 def find_home(root: Path, marker: str, depth: int = 3) -> Path | None:
     """The folder under `root` that has `marker` (e.g. bin/java): the JDK or Node home, also inside macOS's Contents/Home."""
-    exe = (marker + ".exe") if sys.platform == "win32" else marker
     stack = [(root, 0)]
     while stack:
         d, level = stack.pop(0)
-        if (d / exe).is_file() or (d / marker).is_file():
+        if marker_file(d, marker):
             return d
         if level < depth:
             stack.extend((c, level + 1) for c in sorted(d.iterdir()) if c.is_dir() and not c.is_symlink())
@@ -196,11 +226,11 @@ def ensure_ignored(folder_name: str) -> str:
         return f"not inside a git repo: nothing to ignore (the folder is {folder_name}/)"
     entry = folder_name.rstrip("/") + "/"
     gi = root / ".gitignore"
-    lines = gi.read_text().splitlines() if gi.is_file() else []
+    lines = gi.read_text(encoding="utf-8").splitlines() if gi.is_file() else []
     if any(x.strip() in (entry, entry.rstrip("/"), "/" + entry, "/" + entry.rstrip("/")) for x in lines):
         return f"{entry} is already in .gitignore"
-    with open(gi, "a") as f:
-        f.write(("" if not lines or gi.read_text().endswith("\n") else "\n") + entry + "\n")
+    with open(gi, "a", encoding="utf-8") as f:
+        f.write(("" if not lines or gi.read_text(encoding="utf-8").endswith("\n") else "\n") + entry + "\n")
     return f"added {entry} to {gi}"
 
 
@@ -218,7 +248,7 @@ def installed(base_dirs: list[tuple[str, Path]], marker: str) -> list[dict]:
 def resolve_installed(spec: str, base_dirs: list[tuple[str, Path]], marker: str) -> Path:
     """`spec` is an installed name (or a unique prefix) or a path to a home."""
     p = Path(os.path.expanduser(spec))
-    if os.sep in spec and p.is_dir():
+    if ("/" in spec or os.sep in spec) and p.is_dir():
         home = find_home(p, marker, 2)
         if home:
             return home
@@ -240,21 +270,43 @@ def env_for_run(vars: dict[str, str], dirs: list[Path]) -> dict[str, str]:
     return {**os.environ, **vars, "PATH": path}
 
 
+def default_shell() -> str:
+    """powershell in a Windows terminal, sh everywhere else (Git Bash on Windows sets MSYSTEM)."""
+    return "powershell" if is_windows() and not os.environ.get("MSYSTEM") and not os.environ.get("SHELL") else "sh"
+
+
+def sh_path(p) -> str:
+    """A path as a POSIX shell wants it: on Windows (Git Bash) C:\\Users\\me becomes /c/Users/me."""
+    s = str(p)
+    m = re.match(r"^([A-Za-z]):[\\/](.*)$", s) if is_windows() else None
+    return f"/{m.group(1).lower()}/{m.group(2).replace(chr(92), '/')}" if m else s
+
+
+def _ps(v) -> str:
+    return "'" + str(v).replace("'", "''") + "'"
+
+
 def shell_env(vars: dict[str, str], dirs: list[Path], shell: str = "sh") -> str:
     lines = []
     for k, v in vars.items():
-        lines.append({"sh": f"export {k}={shlex.quote(v)}", "fish": f"set -gx {k} {shlex.quote(v)}", "powershell": f"$env:{k} = '{v}'"}[shell])
-    joined = ":".join(shlex.quote(str(d)) for d in dirs)
-    lines.append({"sh": f"export PATH={joined}:\"$PATH\"", "fish": f"set -gx PATH {' '.join(shlex.quote(str(d)) for d in dirs)} $PATH",
-                  "powershell": "$env:PATH = '" + ";".join(str(d) for d in dirs) + "' + [IO.Path]::PathSeparator + $env:PATH"}[shell])
+        sh_v = str(v).replace("\\", "/") if is_windows() else str(v)   # C:/Users/me works in Git Bash and in Windows programs
+        lines.append({"sh": f"export {k}={shlex.quote(sh_v)}", "fish": f"set -gx {k} {shlex.quote(sh_v)}", "powershell": f"$env:{k} = {_ps(v)}"}[shell])
+    joined = ":".join(shlex.quote(sh_path(d)) for d in dirs)
+    lines.append({"sh": f"export PATH={joined}:\"$PATH\"", "fish": f"set -gx PATH {' '.join(shlex.quote(sh_path(d)) for d in dirs)} $PATH",
+                  "powershell": "$env:PATH = " + _ps(";".join(str(d) for d in dirs)) + " + [IO.Path]::PathSeparator + $env:PATH"}[shell])
     return "\n".join(lines)
 
 
-def shell_unload(vars: dict[str, str], dirs: list[Path]) -> str:
-    """sh lines that undo `shell_env`: unset the variables and drop the folders from PATH."""
+def shell_unload(vars: dict[str, str], dirs: list[Path], shell: str = "sh") -> str:
+    """Lines that undo `shell_env`: unset the variables and drop the folders from PATH (sh, and PowerShell for Windows)."""
+    if shell == "powershell":
+        lines = [f"Remove-Item Env:{k} -ErrorAction SilentlyContinue" for k in vars]
+        for d in dirs:
+            lines.append("$env:PATH = ($env:PATH -split [IO.Path]::PathSeparator | Where-Object { $_ -ne " + _ps(d) + " }) -join [IO.Path]::PathSeparator")
+        return "\n".join(lines)
     lines = [f"unset {k}" for k in vars]
     for d in dirs:
-        lines.append(f"PATH=$(printf %s \"$PATH\" | tr ':' '\\n' | grep -vxF {shlex.quote(str(d))} | paste -sd: -); export PATH")
+        lines.append(f"PATH=$(printf %s \"$PATH\" | tr ':' '\\n' | grep -vxF {shlex.quote(sh_path(d))} | paste -sd: -); export PATH")
     return "\n".join(lines)
 
 
@@ -265,6 +317,8 @@ def run_with(vars: dict[str, str], dirs: list[Path], command: list[str]) -> int:
     exe = shutil.which(command[0], path=env["PATH"])
     if exe is None:
         die(f"command not found: {command[0]}")
+    if is_windows():   # os.execve does not replace the process on Windows: run the child and pass its exit code on
+        sys.exit(subprocess.run([exe, *command[1:]], env=env).returncode)
     os.execve(exe, command, env)
 
 

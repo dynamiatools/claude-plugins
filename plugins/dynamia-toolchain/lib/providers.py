@@ -91,7 +91,7 @@ class Jdk(Provider):
 
     def _packages(self, distro: str, version: str | None) -> list[dict]:
         system, arch = _machine()
-        q = {"distribution": distro, "architecture": arch, "operating_system": system, "archive_type": "tar.gz", "package_type": "jdk",
+        q = {"distribution": distro, "architecture": arch, "operating_system": system, "archive_type": "zip" if system == "windows" else "tar.gz", "package_type": "jdk",
              "directly_downloadable": "true", "release_status": "ga"}
         if system == "linux":
             q["lib_c_type"] = "musl" if tc.is_musl() else "glibc"
@@ -144,8 +144,15 @@ class Jdk(Provider):
 
 # ---------------------------------------------------------------------- node
 class Node(Provider):
-    name, marker, top = "node", "bin/node", ".toolchains/node"
+    name, top = "node", ".toolchains/node"
     usage = "VERSION   (lts, latest, 22, or 22.11.0); npm and npx come with it"
+
+    @property
+    def marker(self) -> str:
+        return "node" if tc.is_windows() else "bin/node"   # the Windows zip has node.exe and npm.cmd at its root
+
+    def env(self, home):
+        return {}, [home] if tc.is_windows() else [home / "bin"]
 
     @property
     def dist(self) -> str:
@@ -178,8 +185,8 @@ class Node(Provider):
             tc.die(f"no Node.js release matches '{args[0]}' (see: toolchain node available)")
         v = entry["version"]
         system, arch = _machine()
-        osn, cpu = ("linux" if system == "linux" else "darwin"), ("x64" if arch == "x64" else "arm64")
-        filename = f"node-{v}-{osn}-{cpu}.tar.xz"
+        osn, cpu = {"linux": "linux", "macos": "darwin", "windows": "win"}[system], ("x64" if arch == "x64" else "arm64")
+        filename = f"node-{v}-{osn}-{cpu}." + ("zip" if system == "windows" else "tar.xz")
         sums = tc.get_text(f"{self.dist}/{v}/SHASUMS256.txt")
         checksum = next((ln.split()[0] for ln in sums.splitlines() if ln.strip().endswith(" " + filename) or ln.strip().endswith("  " + filename)), "")
         if not checksum:
@@ -215,7 +222,7 @@ class Maven(Provider):
         if v is None:
             tc.die(f"no Maven release matches '{args[0]}' (see: toolchain maven available)")
         dist = base_url("TOOLCHAIN_MAVEN_DIST_URL", "https://archive.apache.org/dist/maven")
-        fn = f"apache-maven-{v}-bin.tar.gz"
+        fn = f"apache-maven-{v}-bin." + ("zip" if tc.is_windows() else "tar.gz")
         url = f"{dist}/maven-{v.split('.')[0]}/{v}/binaries/{fn}"
         checksum = tc.get_text(url + ".sha512").split()[0]
         return {"name": f"maven-{v}", "version": v, "url": url, "checksum": checksum, "algo": "sha512", "filename": fn, "size": 0}
@@ -290,7 +297,7 @@ class Go(Provider):
         if v is None:
             tc.die(f"no Go release matches '{args[0]}' (see: toolchain go available)")
         system, arch = _machine()
-        goos, goarch = ("linux" if system == "linux" else "darwin"), ("amd64" if arch == "x64" else "arm64")
+        goos, goarch = {"linux": "linux", "macos": "darwin", "windows": "windows"}[system], ("amd64" if arch == "x64" else "arm64")
         f = next((f for f in rels[v]["files"] if f["os"] == goos and f["arch"] == goarch and f["kind"] == "archive"), None)
         if f is None:
             tc.die(f"Go {v} has no build for {goos}/{goarch}")
@@ -314,25 +321,26 @@ class Rust(Provider):
             tc.die("usage: toolchain rust install stable|beta|nightly|1.82.0")
         system, arch = _machine()
         triple = {("linux", "x64"): "x86_64-unknown-linux-gnu", ("linux", "aarch64"): "aarch64-unknown-linux-gnu",
-                  ("macos", "x64"): "x86_64-apple-darwin", ("macos", "aarch64"): "aarch64-apple-darwin"}[(system, arch)]
+                  ("macos", "x64"): "x86_64-apple-darwin", ("macos", "aarch64"): "aarch64-apple-darwin",
+                  ("windows", "x64"): "x86_64-pc-windows-msvc", ("windows", "aarch64"): "aarch64-pc-windows-msvc"}[(system, arch)]
         if system == "linux" and tc.is_musl():
             triple = triple.replace("-gnu", "-musl")
         dist = base_url("TOOLCHAIN_RUSTUP_URL", "https://static.rust-lang.org/rustup/dist")
-        checksum = tc.get_text(f"{dist}/{triple}/rustup-init.sha256").split()[0]
-        return {"name": f"rust-{args[0]}", "version": args[0], "url": f"{dist}/{triple}/rustup-init", "checksum": checksum, "algo": "sha256",
-                "filename": "rustup-init", "size": 0}
+        init = "rustup-init.exe" if system == "windows" else "rustup-init"
+        checksum = tc.get_text(f"{dist}/{triple}/{init}.sha256").split()[0]
+        return {"name": f"rust-{args[0]}", "version": args[0], "url": f"{dist}/{triple}/{init}", "checksum": checksum, "algo": "sha256",
+                "filename": init, "size": 0}
 
     def install(self, rel, target, tmp):
-        init = tmp / "rustup-init"
+        init = tmp / rel["filename"]
         tc.download(rel["url"], init, rel["checksum"], rel["algo"])
         init.chmod(init.stat().st_mode | stat.S_IXUSR)
         target.mkdir(parents=True, exist_ok=True)
         env = {**os.environ, "CARGO_HOME": str(target / "cargo"), "RUSTUP_HOME": str(target / "rustup")}
         # the checksum above is the one rust-lang.org publishes for this exact file; --no-modify-path keeps it out of the user's shell files
         r = subprocess.run([str(init), "-y", "--no-modify-path", "--profile", "minimal", "--default-toolchain", rel["version"]], env=env)
-        if r.returncode != 0 or not (target / "cargo" / "bin" / "cargo").exists():
-            import shutil
-            shutil.rmtree(target, ignore_errors=True)
+        if r.returncode != 0 or not tc.marker_file(target, "cargo/bin/cargo"):
+            tc.rmtree(target)
             tc.die("rustup-init failed: nothing was installed")
 
 
@@ -357,7 +365,7 @@ class Android(Provider):
         if not m:
             tc.die("the Android repository has no cmdline-tools;latest entry")
         system, arch = _machine()
-        host = "linux" if system == "linux" else "macosx"
+        host = {"linux": "linux", "macos": "macosx", "windows": "windows"}[system]
         for a in re.findall(r"<archive>(.*?)</archive>", m.group(1), re.S):
             if f"<host-os>{host}</host-os>" not in a:
                 continue
@@ -382,7 +390,7 @@ class Android(Provider):
         unpack = tmp / "unpack"
         tc.safe_extract(archive, unpack)
         src = unpack / "cmdline-tools"
-        if not (src / "bin" / "sdkmanager").is_file():
+        if not tc.marker_file(src, "bin/sdkmanager"):
             tc.die("the archive has no cmdline-tools/bin/sdkmanager: not a valid install")
         (target / "cmdline-tools").mkdir(parents=True, exist_ok=True)
         import shutil
