@@ -22,6 +22,7 @@ Everything comes from the tool's official site and is installed only when the ch
 | `/dynamia-toolchain:go` | Go |
 | `/dynamia-toolchain:rust` | cargo and rustc through the official `rustup-init`, in a folder of their own |
 | `/dynamia-toolchain:containers` | Docker, Podman or Kiri on Windows or inside WSL 2 (and Linux, macOS): detects what exists, asks where to install it, and confirms every step that changes the system |
+| `/dynamia-toolchain:wsl` | WSL 2 on Windows: checks virtualization and distributions, installs WSL (UAC prompt, restart), a distro such as Ubuntu, WSL 2 as default and systemd, confirming each step |
 | `/dynamia-toolchain:android` | Android SDK command-line tools, then the packages you need; the user accepts the licenses |
 
 ## Where things go
@@ -38,6 +39,7 @@ python3 bin/toolchain jdk available
 python3 bin/toolchain jdk install temurin 21           # a major, "lts" or a full version
 python3 bin/toolchain node install lts --project
 python3 bin/toolchain go list
+python3 bin/toolchain wsl status                       # Windows: is WSL 2 ready and what is next (read-only); `wsl online` lists distros
 python3 bin/toolchain containers detect                # Docker, Podman, Kiri, WSL 2 and winget: read-only
 eval "$(python3 bin/toolchain jdk env temurin-21.0.5)"  # load it into your shell (env --unload undoes it); in PowerShell: ... env NAME --shell powershell | Invoke-Expression
 python3 bin/toolchain maven run maven-3.9.9 -- mvn -v   # or just for one command
@@ -45,6 +47,10 @@ python3 bin/toolchain android sdk 'platform-tools' 'platforms;android-35'
 ```
 
 Claude Code starts a fresh shell for every command, so for its own commands use `run` (nest it to combine tools: `jdk run NAME -- python3 bin/toolchain maven run NAME -- mvn -v`) and give you the `env` line for your terminal.
+
+## WSL 2
+
+On Windows the `wsl` skill runs `wsl status` (installed? virtualization on? which distributions, WSL 1 or 2, systemd?) and then walks the missing steps: `wsl --install --no-distribution` through a UAC prompt (then you restart), `wsl --update`, WSL 2 as default, a distribution you choose from `wsl online`, systemd in `/etc/wsl.conf`. It never restarts Windows, never deletes a distribution without an explicit yes, and leaves the Linux username and password to you.
 
 ## Containers
 

@@ -516,6 +516,48 @@ class TestContainers(unittest.TestCase):
             self.assertIn(name, r.stdout)
 
 
+class TestWsl(unittest.TestCase):
+    ONLINE_ES = ("Estas son las distribuciones válidas que se pueden instalar.\r\n\r\n"
+                 "NOMBRE                   NOMBRE AMIGABLE\r\nUbuntu                   Ubuntu\r\nDebian                   Debian GNU/Linux\r\n"
+                 "Ubuntu-24.04             Ubuntu 24.04 LTS\r\n")
+    ONLINE_EN = ("The following is a list of valid distributions that can be installed.\r\n\r\n"
+                 "NAME                   FRIENDLY NAME\r\nUbuntu                 Ubuntu\r\nkali-linux             Kali Linux Rolling\r\n")
+
+    def test_online_list_is_parsed_in_spanish_and_english(self):
+        import wsl
+        self.assertEqual([r["name"] for r in wsl.parse_online(self.ONLINE_ES)], ["Ubuntu", "Debian", "Ubuntu-24.04"])
+        self.assertEqual([r["name"] for r in wsl.parse_online(self.ONLINE_EN)], ["Ubuntu", "kali-linux"])
+        self.assertEqual(wsl.parse_online("WSL is not installed"), [])
+
+    def test_next_steps_in_order(self):
+        import wsl
+        base = {"installed": False, "version": "", "distros": [], "virtualization": True, "hypervisor": True, "admin": False}
+        self.assertEqual(len(wsl.next_steps(base)), 1)
+        self.assertIn("--install --no-distribution", wsl.next_steps(base)[0])
+        no_virt = {**base, "virtualization": False, "hypervisor": False}
+        self.assertIn("BIOS", wsl.next_steps(no_virt)[0])
+        self.assertEqual(len(wsl.next_steps(no_virt)), 2)
+        self.assertIn("wsl --install -d NAME", wsl.next_steps({**base, "installed": True})[0])
+        old = {**base, "installed": True, "distros": [{"name": "Ubuntu", "state": "Stopped", "version": 1, "default": True}]}
+        self.assertEqual(wsl.next_steps(old), ["convert Ubuntu to WSL 2: wsl --set-version Ubuntu 2"])
+        ready = {**base, "installed": True, "distros": [{"name": "Ubuntu", "state": "Running", "version": 2, "default": True}]}
+        self.assertEqual(wsl.next_steps(ready), [])
+
+    def test_systemd_is_read_from_wsl_conf(self):
+        import wsl
+        with mock.patch.object(wsl, "_run", return_value=b"[boot]\nsystemd=true\n"):
+            self.assertTrue(wsl.systemd_enabled("Ubuntu"))
+        with mock.patch.object(wsl, "_run", return_value=b"[user]\ndefault=me\n"):
+            self.assertFalse(wsl.systemd_enabled("Ubuntu"))
+        with mock.patch.object(wsl, "_run", return_value=b""):
+            self.assertIsNone(wsl.systemd_enabled("Ubuntu"))
+
+    def test_status_command_runs_everywhere(self):
+        r = subprocess.run([sys.executable, TOOL, "wsl", "status"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("wsl" if sys.platform == "win32" else "only on Windows", r.stdout)
+
+
 class TestSkills(unittest.TestCase):
     def test_every_skill_has_front_matter_with_its_folder_name(self):
         for d in sorted((ROOT / "skills").iterdir()):
