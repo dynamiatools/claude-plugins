@@ -14,7 +14,7 @@
   toolchain android sdk PACKAGE...                      sdkmanager on the installed SDK (the licenses are accepted by the user, never here)
 
 Folders: jdk -> ~/.jdks, everything else -> ~/.toolchains/<tool>; with --project <repo>/.jdks or <repo>/.toolchains/<tool>.
-Linux and macOS (x64 and arm64). Windows is not supported.
+Linux, macOS and Windows (x64 and arm64). On Windows, `env` prints PowerShell lines by default (--shell sh for Git Bash).
 """
 import os
 import subprocess
@@ -65,16 +65,16 @@ def cmd_install(p, argv):
         return
     base.mkdir(parents=True, exist_ok=True)
     note = tc.ensure_ignored(p.ignore_entry()) if where == "project" and not no_ignore else ""
-    import shutil
     import tempfile
     with tempfile.TemporaryDirectory(dir=base, prefix=".dl-") as tmp:
         if target.exists():
-            shutil.rmtree(target)
+            tc.rmtree(target)
         p.install(rel, target, Path(tmp))
     if note:
         print(note)
     print(f"installed {rel['name']}")
-    print(f"load it:  eval \"$(toolchain {p.name} env {rel['name']})\"   or   toolchain {p.name} run {rel['name']} -- <command>")
+    load = f"toolchain {p.name} env {rel['name']} --shell powershell | Invoke-Expression" if tc.is_windows() else f"eval \"$(toolchain {p.name} env {rel['name']})\""
+    print(f"load it:  {load}   or   toolchain {p.name} run {rel['name']} -- <command>")
 
 
 def cmd_list(p, argv):
@@ -88,7 +88,7 @@ def cmd_list(p, argv):
 
 def cmd_env(p, argv):
     where, explicit, rest = split(argv)
-    shell = "sh"
+    shell = tc.default_shell()
     if "--shell" in rest:
         i = rest.index("--shell")
         shell = rest[i + 1] if i + 1 < len(rest) else "sh"
@@ -100,7 +100,7 @@ def cmd_env(p, argv):
         if not names:
             tc.die(f"usage: toolchain {p.name} env --unload NAME")
         vars_, dirs = p.env(tc.resolve_installed(names[0], bases(p, where if explicit else None), p.marker))
-        print(tc.shell_unload(vars_, dirs))
+        print(tc.shell_unload(vars_, dirs, shell))
         return
     if len(names) != 1:
         tc.die(f"usage: toolchain {p.name} env NAME [--shell sh|fish|powershell] | env --unload NAME")
@@ -138,8 +138,7 @@ def cmd_remove(p, argv):
     if "--yes" not in rest:
         print("Nothing deleted. Confirm with the user, then run it again with --yes.")
         sys.exit(1)
-    import shutil
-    shutil.rmtree(top)
+    tc.rmtree(top)
     print(f"removed {spec}")
 
 
@@ -151,7 +150,7 @@ def cmd_sdk(p, argv):
     if not packages:
         tc.die("usage: toolchain android sdk PACKAGE...   e.g. 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'")
     vars_, dirs = p.env(home)
-    sdkmanager = home / "cmdline-tools" / "latest" / "bin" / "sdkmanager"
+    sdkmanager = tc.marker_file(home / "cmdline-tools" / "latest", "bin/sdkmanager") or home / "cmdline-tools" / "latest" / "bin" / "sdkmanager"
     r = subprocess.run([str(sdkmanager), f"--sdk_root={home}", *packages], env=tc.env_for_run(vars_, dirs), stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         print(f"sdkmanager failed. If it asks for licenses, the user must accept them: ! {sdkmanager} --sdk_root={home} --licenses", file=sys.stderr)

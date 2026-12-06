@@ -22,5 +22,5 @@ Uses the Foojay Disco API, the catalog behind SDKMAN and IntelliJ, so any distri
 - `python3 ${CLAUDE_PLUGIN_ROOT}/bin/toolchain jdk run NAME -- ./mvnw -q verify` sets `JAVA_HOME` and puts the JDK first in `PATH` for that one command.
 - Check what is installed: `python3 ${CLAUDE_PLUGIN_ROOT}/bin/toolchain jdk list`. Remove: `python3 ${CLAUDE_PLUGIN_ROOT}/bin/toolchain jdk remove NAME --yes`, only after the user confirms (it deletes the folder).
 - If `JAVA_HOME` already points at another JDK, say so before switching. For Maven or Gradle builds also read what the project's toolchain files require.
-- Linux and macOS only (x64 and arm64). Everything downloads over https from the tool's official site, and a checksum mismatch installs nothing.
+- Linux, macOS and Windows (x64 and arm64). On Windows `python3` may be missing: use `python` or `py -3`, and `--shell powershell` (the default there) for `env`; pass `--shell sh` in Git Bash. Everything downloads over https from the tool's official site, and a checksum mismatch installs nothing.
 - The tool does not edit shell startup files, `PATH` outside the command it runs, or the user's own `~/.cargo`, `~/.nvm` or similar folders.

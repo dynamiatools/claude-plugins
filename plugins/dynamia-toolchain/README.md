@@ -37,7 +37,7 @@ python3 bin/toolchain jdk available
 python3 bin/toolchain jdk install temurin 21           # a major, "lts" or a full version
 python3 bin/toolchain node install lts --project
 python3 bin/toolchain go list
-eval "$(python3 bin/toolchain jdk env temurin-21.0.5)"  # load it into your shell (env --unload undoes it)
+eval "$(python3 bin/toolchain jdk env temurin-21.0.5)"  # load it into your shell (env --unload undoes it); in PowerShell: ... env NAME --shell powershell | Invoke-Expression
 python3 bin/toolchain maven run maven-3.9.9 -- mvn -v   # or just for one command
 python3 bin/toolchain android sdk 'platform-tools' 'platforms;android-35'
 ```
@@ -46,7 +46,8 @@ Claude Code starts a fresh shell for every command, so for its own commands use 
 
 ## Notes
 
-- Standard library Python, written for 3.9 or newer (tested on 3.15). Linux and macOS, x64 and arm64. Windows is not supported.
+- Standard library Python, written for 3.9 or newer (tested on 3.15). Linux, macOS and Windows, x64 and arm64.
+- **Windows:** archives are the official `.zip` builds; Maven, Gradle and the Android SDK run through their `.cmd` and `.bat` scripts. `env` prints PowerShell lines by default (`--shell sh` in Git Bash, with `/c/Users/...` paths): `python bin/toolchain jdk env NAME | Invoke-Expression`. `rust install` runs `rustup-init.exe`, and Rust on Windows needs the Visual Studio C++ Build Tools to link. Use `python` or `py -3` when `python3` is not on the PATH.
 - The Android repository publishes only a sha1 checksum; that is what is checked. `sdkmanager` is deprecated by Google in favour of a newer `android` command in the same folder, but still works.
 - No hooks, no network use except the downloads you ask for. The base URL of each site can be overridden with `TOOLCHAIN_*_URL` variables (the tests use this to run offline).
 - `rust install` runs the downloaded `rustup-init` (after its checksum matches), with its own `CARGO_HOME` and `RUSTUP_HOME`.

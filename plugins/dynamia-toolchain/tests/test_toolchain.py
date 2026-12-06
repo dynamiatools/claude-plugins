@@ -1,4 +1,7 @@
-"""Offline tests: a local server imitates Foojay, nodejs.org, Apache, Gradle, go.dev, rust-lang.org and Google's Android repository."""
+"""Offline tests: a local server imitates Foojay, nodejs.org, Apache, Gradle, go.dev, rust-lang.org and Google's Android repository.
+
+The end-to-end classes use shell scripts as fake tools, so TestJdk and TestOtherTools run on Linux and macOS; TestWindows runs on Windows
+(fake .cmd and .exe files); TestWindowsRules pretends to be Windows and runs everywhere."""
 import hashlib
 import http.server
 import io
@@ -11,6 +14,7 @@ import tempfile
 import threading
 import unittest
 import zipfile
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,9 +23,10 @@ sys.path.insert(0, str(ROOT / "lib"))
 import toolchain as tc  # noqa: E402
 
 SYSTEM, ARCH = tc.platform_ids()
-NODE_OS, NODE_CPU = ("linux" if SYSTEM == "linux" else "darwin"), ("x64" if ARCH == "x64" else "arm64")
-GO_OS, GO_CPU = ("linux" if SYSTEM == "linux" else "darwin"), ("amd64" if ARCH == "x64" else "arm64")
-ANDROID_HOST = "linux" if SYSTEM == "linux" else "macosx"
+NODE_OS, NODE_CPU = {"linux": "linux", "macos": "darwin", "windows": "win"}[SYSTEM], ("x64" if ARCH == "x64" else "arm64")
+GO_OS, GO_CPU = {"linux": "linux", "macos": "darwin", "windows": "windows"}[SYSTEM], ("amd64" if ARCH == "x64" else "arm64")
+ANDROID_HOST = {"linux": "linux", "macos": "macosx", "windows": "windows"}[SYSTEM]
+UNIX_ONLY = unittest.skipIf(sys.platform == "win32", "the fake tools are shell scripts")
 
 
 def targz(files, mode="w:gz"):
@@ -66,10 +71,8 @@ class Fake:
             def do_GET(self):
                 path = self.path.split("?")[0]
                 body = routes.get(path)
-                if body is None and path.endswith("/rustup-init.sha256"):
-                    body = routes["/rustup-init.sha256"]
-                if body is None and path.endswith("/rustup-init"):
-                    body = routes["/rustup-init"]
+                if body is None and "/rustup-init" in path:   # /<triple>/rustup-init[.exe][.sha256]: the file name is enough
+                    body = routes.get("/" + path.rsplit("/", 1)[-1])
                 if body is None:
                     self.send_response(404)
                     self.end_headers()
@@ -138,12 +141,13 @@ class Fake:
 
     def env(self, home, **extra):
         b = self.base
-        return {**os.environ, "HOME": str(home), "TOOLCHAIN_FOOJAY_URL": f"{b}/foojay", "TOOLCHAIN_NODE_URL": f"{b}/node",
+        return {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "TOOLCHAIN_FOOJAY_URL": f"{b}/foojay", "TOOLCHAIN_NODE_URL": f"{b}/node",
                 "TOOLCHAIN_MAVEN_META_URL": f"{b}/maven/maven-metadata.xml", "TOOLCHAIN_MAVEN_DIST_URL": f"{b}/maven/dist",
                 "TOOLCHAIN_GRADLE_URL": f"{b}/gradle", "TOOLCHAIN_GO_URL": f"{b}/go", "TOOLCHAIN_RUSTUP_URL": b, "TOOLCHAIN_ANDROID_URL": f"{b}/android", **extra}
 
     def close(self):
         self.server.shutdown()
+        self.server.server_close()
 
 
 class Base(unittest.TestCase):
@@ -165,6 +169,7 @@ class Base(unittest.TestCase):
         return r.stdout
 
 
+@UNIX_ONLY
 class TestJdk(Base):
     def test_install_in_home_then_list_env_run_and_remove(self):
         out = self.ok("jdk", "install", "temurin", "21")
@@ -238,6 +243,7 @@ class TestJdk(Base):
         self.assertIn("temurin", out)
 
 
+@UNIX_ONLY
 class TestOtherTools(Base):
     def test_node_lts_and_a_major_come_with_npm(self):
         self.ok("node", "install", "lts")
@@ -294,10 +300,197 @@ class TestOtherTools(Base):
             self.assertIn(name, out)
 
 
+class WinFake(Fake):
+    """The same sites, serving Windows builds: zip archives with .exe, .cmd and .bat files."""
+
+    def build(self, bad_sum, evil):
+        super().build(bad_sum, evil)
+        r, b = self.routes, self.base
+        jdk = zipped({"jdk-21.0.1/bin/java.exe": (b"MZ", 0o644), "jdk-21.0.1/release": (b'JAVA_VERSION="21.0.1"\n', 0o644)})
+        r["/dl/jdk.tar.gz"] = jdk
+        r["/foojay/ids/abc"] = json.dumps({"result": [{"direct_download_uri": f"{b}/dl/jdk.tar.gz", "checksum": sha(jdk), "checksum_type": "sha256"}]})
+        node_dir = "node-v22.1.0-win-x64"
+        node = zipped({f"{node_dir}/node.exe": (b"MZ", 0o644), f"{node_dir}/npm.cmd": (b"@echo 10.0.0\r\n", 0o644)})
+        r["/node/v22.1.0/SHASUMS256.txt"] = f"{sha(node)}  {node_dir}.zip\n"
+        r[f"/node/v22.1.0/{node_dir}.zip"] = node
+        mvn = zipped({"apache-maven-3.9.9/bin/mvn.cmd": (b"@echo Apache Maven 3.9.9\r\n", 0o644)})
+        r["/maven/dist/maven-3/3.9.9/binaries/apache-maven-3.9.9-bin.zip"] = mvn
+        r["/maven/dist/maven-3/3.9.9/binaries/apache-maven-3.9.9-bin.zip.sha512"] = sha(mvn, "sha512") + "\n"
+        gz = zipped({"gradle-8.10.2/bin/gradle.bat": (b"@echo Gradle 8.10.2\r\n", 0o644)})
+        r["/gradle/distributions/gradle-8.10.2-bin.zip"] = gz
+        r["/gradle/distributions/gradle-8.10.2-bin.zip.sha256"] = sha(gz)
+        go = zipped({"go/bin/go.exe": (b"MZ", 0o644)})
+        fn = "go1.23.4.windows-amd64.zip"
+        r["/go/dl/"] = json.dumps([{"version": "go1.23.4", "stable": True, "files": [{"filename": fn, "os": "windows", "arch": "amd64", "kind": "archive",
+                                                                                      "sha256": sha(go), "size": len(go)}]}])
+        r[f"/go/dl/{fn}"] = go
+        init = b"MZ"
+        r["/rustup-init.exe"] = init
+        r["/rustup-init.exe.sha256"] = f"{sha(init)} *./rustup-init.exe\n"
+        cmd = zipped({"cmdline-tools/bin/sdkmanager.bat": (b"@echo sdkmanager %*\r\n", 0o644), "cmdline-tools/lib/x.jar": (b"j", 0o644)})
+        r["/android/commandlinetools-fake_latest.zip"] = cmd
+        r["/android/repository2-3.xml"] = (
+            '<remotePackage path="cmdline-tools;latest"><revision><major>23</major><minor>0</minor></revision><archives><archive><complete>'
+            f'<size>1</size><checksum type="sha1">{sha(cmd, "sha1")}</checksum><url>commandlinetools-fake_latest.zip</url></complete>'
+            '<host-os>windows</host-os></archive></archives></remotePackage>')
+
+
+@unittest.skipUnless(sys.platform == "win32", "needs Windows")
+class TestWindows(Base):
+    def setUp(self):
+        super().setUp()
+        self.fake.close()
+        self.fake = WinFake()
+        self.addCleanup(self.fake.close)
+
+    def test_jdk_installs_from_a_zip_and_run_sets_java_home(self):
+        self.assertIn("installed temurin-21.0.1", self.ok("jdk", "install", "temurin", "21"))
+        home = self.home / ".jdks" / "temurin-21.0.1"
+        self.assertTrue((home / "bin" / "java.exe").is_file())
+        self.assertIn("temurin-21.0.1", self.ok("jdk", "list"))
+        out = self.ok("jdk", "run", "temurin-21", "--", "cmd", "/c", "echo %JAVA_HOME%").strip()
+        self.assertEqual(Path(out), home)
+
+    def test_env_defaults_to_powershell_and_sh_gets_git_bash_paths(self):
+        self.ok("jdk", "install", "temurin", "21")
+        home = self.home / ".jdks" / "temurin-21.0.1"
+        ps = self.ok("jdk", "env", "temurin-21", env={"MSYSTEM": "", "SHELL": ""})
+        self.assertIn(f"$env:JAVA_HOME = '{home}'", ps)
+        self.assertIn("[IO.Path]::PathSeparator", ps)
+        sh = self.ok("jdk", "env", "temurin-21", "--shell", "sh")
+        self.assertIn(f"export JAVA_HOME={str(home).replace(chr(92), '/')}", sh)
+        self.assertRegex(sh, r"export PATH=/[a-z]/.*/bin:\"\$PATH\"")
+        self.assertIn("Remove-Item Env:JAVA_HOME", self.ok("jdk", "env", "--unload", "temurin-21", "--shell", "powershell"))
+
+    def test_node_keeps_node_exe_and_npm_at_the_root_of_its_folder(self):
+        self.ok("node", "install", "lts")
+        home = self.home / ".toolchains" / "node" / "node-22.1.0"
+        self.assertTrue((home / "node.exe").is_file() and (home / "npm.cmd").is_file())
+        self.assertIn(f"'{home}'", self.ok("node", "env", "node-22.1.0", "--shell", "powershell"))   # PATH gets the folder itself, not bin/
+        self.assertEqual(self.ok("node", "run", "node-22.1.0", "--", "npm").strip(), "10.0.0")
+
+    def test_maven_and_gradle_scripts_are_found_and_run(self):
+        self.ok("maven", "install", "latest")
+        self.ok("gradle", "install", "8")
+        self.assertIn("Apache Maven 3.9.9", self.ok("maven", "run", "maven-3.9.9", "--", "mvn"))
+        self.assertIn("Gradle 8.10.2", self.ok("gradle", "run", "gradle-8.10.2", "--", "gradle"))
+
+    def test_nested_run_combines_a_jdk_and_maven(self):
+        self.ok("jdk", "install", "temurin", "21")
+        self.ok("maven", "install", "latest")
+        out = self.ok("jdk", "run", "temurin-21.0.1", "--", sys.executable, TOOL, "maven", "run", "maven-3.9.9", "--", "cmd", "/c", "echo %JAVA_HOME% %MAVEN_HOME%")
+        self.assertIn("temurin-21.0.1", out)
+        self.assertIn("maven-3.9.9", out)
+
+    def test_run_passes_the_exit_code_on(self):
+        self.ok("jdk", "install", "temurin", "21")
+        self.assertEqual(self.tool("jdk", "run", "temurin-21", "--", "cmd", "/c", "exit 7").returncode, 7)
+
+    def test_go_and_rust_are_found_by_their_exe(self):
+        self.ok("go", "install", "1.23")
+        self.assertIn("go-1.23.4", self.ok("go", "list"))
+        self.assertIn("$env:GOROOT = ", self.ok("go", "env", "go-1.23.4", "--shell", "powershell"))
+
+    def test_android_sdkmanager_bat_runs_with_the_packages(self):
+        self.ok("android", "install")
+        self.assertIn("sdkmanager --sdk_root=", self.ok("android", "sdk", "platform-tools"))
+        self.assertIn("platform-tools", self.ok("android", "sdk", "platform-tools"))
+
+    def test_remove_deletes_read_only_files_too(self):
+        self.ok("jdk", "install", "temurin", "21")
+        release = self.home / ".jdks" / "temurin-21.0.1" / "release"
+        os.chmod(release, 0o444)
+        self.ok("jdk", "remove", "temurin-21.0.1", "--yes")
+        self.assertFalse((self.home / ".jdks" / "temurin-21.0.1").exists())
+
+    def test_an_archive_with_a_drive_path_is_refused(self):
+        z = self.home / "evil.zip"
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr("C:/evil.txt", "x")
+        with self.assertRaises(tc.ToolError):
+            tc.safe_extract(z, self.home / "out")
+
+
+class TestWindowsRules(unittest.TestCase):
+    """Pretends to be Windows (x64) so the choice of archives, files and shell lines is checked on every system."""
+
+    def setUp(self):
+        for patcher in (mock.patch.object(tc, "host_os", return_value="windows"), mock.patch("platform.machine", return_value="AMD64")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.fake = WinFake()
+        self.addCleanup(self.fake.close)
+        env = {k: v for k, v in self.fake.env(Path(tempfile.gettempdir())).items() if k.startswith("TOOLCHAIN_")}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_platform_ids_knows_windows(self):
+        self.assertEqual(tc.platform_ids(), ("windows", "x64"))
+
+    def test_each_provider_asks_for_the_windows_build(self):
+        from providers import Android, Go, Gradle, Maven, Node, Rust
+        self.assertEqual(Node().resolve(["lts"])["filename"], "node-v22.1.0-win-x64.zip")
+        self.assertEqual(Maven().resolve(["latest"])["filename"], "apache-maven-3.9.9-bin.zip")
+        self.assertEqual(Go().resolve(["1.23"])["filename"], "go1.23.4.windows-amd64.zip")
+        self.assertEqual(Gradle().resolve(["8"])["filename"], "gradle-8.10.2-bin.zip")
+        self.assertEqual(Rust().resolve(["stable"])["filename"], "rustup-init.exe")
+        self.assertTrue(Android().resolve([])["url"].endswith(".zip"))
+
+    def test_a_missing_windows_build_is_a_clear_error(self):
+        from providers import Node
+        with mock.patch.dict(os.environ, {"TOOLCHAIN_NODE_URL": f"{self.fake.base}/node-linux-only"}):
+            self.fake.routes["/node-linux-only/index.json"] = self.fake.routes["/node/index.json"]
+            self.fake.routes["/node-linux-only/v22.1.0/SHASUMS256.txt"] = "abc  node-v22.1.0-linux-x64.tar.xz\n"
+            with self.assertRaises(tc.ToolError) as cm:
+                Node().resolve(["lts"])
+        self.assertIn("node-v22.1.0-win-x64.zip is not in SHASUMS256.txt", str(cm.exception))
+
+    def test_jdk_query_asks_for_zip_and_no_libc(self):
+        from providers import Jdk
+        seen = []
+        with mock.patch.object(tc, "get_json", side_effect=lambda url: seen.append(url) or {"result": []}):
+            Jdk()._packages("temurin", "21")
+        self.assertIn("operating_system=windows", seen[0])
+        self.assertIn("archive_type=zip", seen[0])
+        self.assertNotIn("lib_c_type", seen[0])
+
+    def test_marker_matches_exe_cmd_and_bat(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            (d / "bin").mkdir()
+            for name in ("java.exe", "mvn.cmd", "gradle.bat"):
+                (d / "bin" / name).write_bytes(b"x")
+            for marker in ("bin/java", "bin/mvn", "bin/gradle"):
+                self.assertIsNotNone(tc.marker_file(d, marker), marker)
+            self.assertIsNone(tc.marker_file(d, "bin/node"))
+            self.assertEqual(tc.find_home(d, "bin/mvn"), d)
+
+    def test_shell_lines_for_windows_paths(self):
+        home = r"C:\Users\me\.jdks\temurin-25"
+        ps = tc.shell_env({"JAVA_HOME": home}, [home + r"\bin"], "powershell")
+        self.assertIn(r"$env:JAVA_HOME = 'C:\Users\me\.jdks\temurin-25'", ps)
+        self.assertIn(r"$env:PATH = 'C:\Users\me\.jdks\temurin-25\bin' + [IO.Path]::PathSeparator", ps)
+        sh = tc.shell_env({"JAVA_HOME": home}, [home + r"\bin"], "sh")
+        self.assertIn("export JAVA_HOME=C:/Users/me/.jdks/temurin-25", sh)
+        self.assertIn('export PATH=/c/Users/me/.jdks/temurin-25/bin:"$PATH"', sh)
+        self.assertEqual(tc.sh_path(r"D:\x y\z"), "/d/x y/z")
+        self.assertIn("'it''s'", tc.shell_env({"A": "it's"}, [], "powershell"))
+        un = tc.shell_unload({"JAVA_HOME": home}, [home + r"\bin"], "powershell")
+        self.assertIn("Remove-Item Env:JAVA_HOME", un)
+        self.assertIn(r"$_ -ne 'C:\Users\me\.jdks\temurin-25\bin'", un)
+
+    def test_default_shell(self):
+        with mock.patch.dict(os.environ, {"MSYSTEM": "", "SHELL": ""}):
+            self.assertEqual(tc.default_shell(), "powershell")
+        with mock.patch.dict(os.environ, {"MSYSTEM": "MINGW64"}):
+            self.assertEqual(tc.default_shell(), "sh")
+
+
 class TestSkills(unittest.TestCase):
     def test_every_skill_has_front_matter_with_its_folder_name(self):
         for d in sorted((ROOT / "skills").iterdir()):
-            text = (d / "SKILL.md").read_text()
+            text = (d / "SKILL.md").read_text(encoding="utf-8")
             self.assertTrue(text.startswith("---\nname: " + d.name + "\ndescription: "), d.name)
             self.assertNotIn(": ", text.split("description: ", 1)[1].split("\n", 1)[0], d.name)   # an unquoted ": " breaks the front matter
 
