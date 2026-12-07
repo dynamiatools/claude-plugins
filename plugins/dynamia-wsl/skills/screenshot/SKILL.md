@@ -40,4 +40,4 @@ Then read the PNG with the Read tool at `/mnt/c/Users/<user>/claude-shots/win.pn
 - Minimized windows cannot be captured; hardware-accelerated content (video, some games, some browsers) may come out black: use `win+shift+s` instead.
 - The capture is in real pixels (the script marks itself DPI aware), so a high-DPI screen gives a large PNG.
 - The clipboard script reads whatever image is in the clipboard, so ask the user to copy right before. It can be an old image: check the size and, if in doubt, ask.
-- Tested here: the window capture (a console window the test opened and closed itself) and the no-match error. The clipboard script was run once and saved the clipboard image, which was then deleted unread.
+- Tested: the window capture (a console window the test opened and closed itself), the Microsoft Store window, the no-match error and the clipboard script with a real copied image. Not tested: high-DPI screens and video windows.

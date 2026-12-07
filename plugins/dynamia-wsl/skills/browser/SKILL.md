@@ -58,7 +58,7 @@ The helper starts cold and has none of your context. Give it one task, the exact
 - A short answer that does not contain what you asked for means it did not do the task: say that instead of filling the gap.
 - Confirm tabs: the helper should close the tabs it opened; say if it did not.
 - Tabs: the extension keeps a "Claude" tab group and may create an empty tab in it, so a plain "open and close my tab" leaves one blank tab behind. `browser-agent.md` tells the helper to reuse that tab and close the whole group, and to end with `tabs: N left in my group` (expect 0).
-- Which browser answered: the helper labels itself "Chrome" because the extension is called Claude in Chrome. Check the real one with `tasklist.exe /FI "IMAGENAME eq msedge.exe" /NH` and the same for `chrome.exe`; the one that runs is the one it drives (on the author's machine only Edge was running).
+- Which browser answered: the helper labels itself "Chrome" because the extension is called Claude in Chrome. Check the real one with `tasklist.exe /FI "IMAGENAME eq msedge.exe" /NH` and the same for `chrome.exe`; the one that runs is the one it drives (a machine with only Edge installed showed `msedge.exe` running and no `chrome.exe`).
 
 ## Safety
 

@@ -11,9 +11,9 @@ It ships with WSL, no install:
 
 | Want | Command | Example result |
 |---|---|---|
-| Windows path to Linux | `wslpath -u 'C:\Users\mario'` | `/mnt/c/Users/mario` |
-| Linux path to Windows | `wslpath -w ~/proyecto` | `\\wsl.localhost\Debian\home\mario\proyecto` |
-| Windows path with forward slashes | `wslpath -m ~/proyecto` | `//wsl.localhost/Debian/home/mario/proyecto` |
+| Windows path to Linux | `wslpath -u 'C:\Users\<user>'` | `/mnt/c/Users/<user>` |
+| Linux path to Windows | `wslpath -w ~/proyecto` | `\\wsl.localhost\Debian\home\<user>\proyecto` |
+| Windows path with forward slashes | `wslpath -m ~/proyecto` | `//wsl.localhost/Debian/home/<user>/proyecto` |
 
 Quote Windows paths in single quotes (the backslashes are literal) and add `-a` for an absolute result. The distro name in `\\wsl.localhost\<name>` is `$WSL_DISTRO_NAME`.
 

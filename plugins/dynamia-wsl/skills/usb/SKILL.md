@@ -9,8 +9,8 @@ WSL 2 does not see USB devices by default. `usbipd-win` shares them from Windows
 
 ## Check (read-only)
 
-1. Installed? `cmd.exe /c "where usbipd" 2>/dev/null | tr -d '\r'` (on this machine it was **not installed**, so none of the `usbipd` commands below were run). If missing, show the install and ask: from an administrator terminal on Windows, `winget install --interactive --exact dorssel.usbipd-win`, then restart the terminal. Needs a UAC prompt on the user's screen.
-2. Kernel support: WSL 2 kernel 5.10.60.1 or newer (`uname -r`; this machine runs 6.x).
+1. Installed? `cmd.exe /c "where usbipd" 2>/dev/null | tr -d '\r'` (it is not part of Windows: if missing, nothing below works yet). If missing, show the install and ask: from an administrator terminal on Windows, `winget install --interactive --exact dorssel.usbipd-win`, then restart the terminal. Needs a UAC prompt on the user's screen.
+2. Kernel support: WSL 2 kernel 5.10.60.1 or newer (`uname -r`).
 3. List devices: `usbipd.exe list` shows BUSID, VID:PID, name and state (`Not shared`, `Shared`, `Attached`).
 
 ## Attach and detach
@@ -28,3 +28,4 @@ Use the exact BUSID from the list; confirm the device name with the user first, 
 - Serial adapters show up as `/dev/ttyUSB0` or `/dev/ttyACM0`; the user may need the `dialout` group (a change to their account: ask).
 - Disk drives that WSL should only read: `wsl.exe --mount` is a different feature (physical disks), not this one.
 - Report the BUSID, the device name, the state before and after, and what you did not verify.
+- Not run when this skill was written: `usbipd` was not installed on the test machine, so its commands come from the usbipd-win documentation.

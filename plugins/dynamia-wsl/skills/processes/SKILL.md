@@ -11,9 +11,9 @@ Read first, end processes only when the user says which one.
 
 Run through `powershell.exe -NoProfile -Command "..."` from `/mnt/c`, and pipe through `tr -d '\r'`.
 
-- **Who holds a port**: `$c = Get-NetTCPConnection -LocalPort PORT -ErrorAction SilentlyContinue; $c | ForEach-Object { '{0} {1}' -f $_.State, (Get-Process -Id $_.OwningProcess).ProcessName }`. Checked here for a listening port; it resolved to its process name.
+- **Who holds a port**: `$c = Get-NetTCPConnection -LocalPort PORT -ErrorAction SilentlyContinue; $c | ForEach-Object { '{0} {1}' -f $_.State, (Get-Process -Id $_.OwningProcess).ProcessName }`. 
 - **Top memory**: `Get-Process | Sort-Object WS -Descending | Select-Object -First 10 Name,Id,@{n='MB';e={[int]($_.WS/1MB)}}`.
-- **How much RAM WSL takes**: the process `vmmemWSL` (about 1.7 GB on this machine, idle). To lower it, see `config` (`memory`, `autoMemoryReclaim`), not by killing it.
+- **How much RAM WSL takes**: the process `vmmemWSL` (its size is the RAM WSL holds right now). To lower it, see `config` (`memory`, `autoMemoryReclaim`), not by killing it.
 - **Linux side**: `ps aux --sort=-%mem | head`, `ss -ltnp` (see `network`).
 
 ## End a process

@@ -40,10 +40,10 @@ enabled=true
 appendWindowsPath=true
 
 [user]
-default=mario
+default=<user>
 ```
 
-Read the file first (`cat /etc/wsl.conf`) and edit, do not overwrite: this machine already has `systemd=true`. Use `sudo` for the write.
+Read the file first (`cat /etc/wsl.conf`) and edit, do not overwrite: the distro may already have `systemd=true`. Use `sudo` for the write.
 
 ## Apply
 
