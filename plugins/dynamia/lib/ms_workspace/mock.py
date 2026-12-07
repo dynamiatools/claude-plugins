@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from .apitest import jpath, mask_body, mask_headers, Env, same
+from .compat import detach_kwargs, force_kill_signal, pid_alive
 from .core import MsError, Workspace, die
 from .usage import cache_dir
 
@@ -57,12 +58,8 @@ def find_def(ws: Workspace | None, ref: str) -> Path:
 
 
 def alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    if not pid_alive(pid):
         return False
-    except PermissionError:
-        return True
     try:   # a zombie (exited, not yet reaped by its adoptive parent) is not running
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
             if line.startswith("State:"):
@@ -300,9 +297,9 @@ def cmd_start(ws, args: list[str]) -> int:
     (state / "requests.jsonl").write_text("")
     wanted = port if port is not None else int(data.get("port", 0))
     boot = (f"import sys; sys.path.insert(0, {str(LIB)!r}); from ms_workspace.mock import serve_main; serve_main(sys.argv[1:])")
-    with open(state / "server.log", "w") as logf:
+    with open(state / "server.log", "w", encoding="utf-8") as logf:
         proc = subprocess.Popen([sys.executable, "-c", boot, str(path), name, str(state), str(wanted)], stdout=logf, stderr=logf,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
+                                stdin=subprocess.DEVNULL, **detach_kwargs())
     for _ in range(100):
         info = read_state(ws, name)
         if info and info["pid"] == proc.pid:
@@ -332,7 +329,7 @@ def cmd_stop(ws, args: list[str]) -> int:
                     break
                 time.sleep(0.1)
             else:
-                os.kill(info["pid"], signal.SIGKILL)
+                os.kill(info["pid"], force_kill_signal())
             stopped += 1
             print(f"stopped mock '{info['name']}' (pid {info['pid']})")
         (state_root(ws) / info["name"] / "server.json").unlink(missing_ok=True)

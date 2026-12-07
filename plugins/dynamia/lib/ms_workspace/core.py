@@ -1,7 +1,6 @@
 """Shared plumbing: workspace discovery and config, the action log, git and batch helpers."""
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
@@ -9,6 +8,8 @@ import subprocess
 import time
 from contextlib import contextmanager
 from pathlib import Path
+
+from .compat import lock_file
 
 
 class MsError(Exception):
@@ -44,7 +45,7 @@ def git_out(cwd, *args) -> str:
 def claude_home() -> Path:
     """Claude Code's config folder: CLAUDE_HOME (explicit override), else CLAUDE_CONFIG_DIR (a second account), else ~/.claude."""
     override = os.environ.get("CLAUDE_HOME") or os.environ.get("CLAUDE_CONFIG_DIR")
-    return Path(override) if override else Path(os.environ.get("HOME", "~")).expanduser() / ".claude"
+    return Path(override) if override else Path.home() / ".claude"
 
 
 # ------------------------------------------------------------------- workspace
@@ -221,7 +222,7 @@ class Workspace:
         try:
             while True:
                 try:
-                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    lock_file(fh)
                     break
                 except BlockingIOError:
                     if time.time() > deadline:

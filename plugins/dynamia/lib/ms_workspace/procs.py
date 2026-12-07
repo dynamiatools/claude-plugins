@@ -45,8 +45,8 @@ def fmt_age(s: int) -> str:
 
 
 def snapshot() -> list[Proc]:
-    if not shutil.which("ps"):
-        die("ps is not available on this system")
+    if os.name == "nt" or not shutil.which("ps"):
+        die("ps is not available on this system (on Windows use WSL, or Task Manager)")
     r = subprocess.run(["ps", "-axo", "pid=,ppid=,user=,pcpu=,pmem=,rss=,etime=,stat=,args="], capture_output=True, text=True)
     out = []
     for line in r.stdout.splitlines():
@@ -263,7 +263,9 @@ def cmd_kill(ws, args: list[str]) -> int:
             name = next(it, "TERM").upper().removeprefix("SIG")
             if name not in ("TERM", "KILL", "INT", "HUP"):
                 die("--signal is TERM, KILL, INT or HUP")
-            sig = getattr(signal, "SIG" + name)
+            sig = getattr(signal, "SIG" + name, None)
+            if sig is None:
+                die(f"--signal {name} does not exist on this system")
         elif a.isdigit():
             pids.append(int(a))
         else:
