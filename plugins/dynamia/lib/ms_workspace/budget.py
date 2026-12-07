@@ -18,7 +18,7 @@ def est(text: str) -> int:
 
 
 def home_dir() -> Path:
-    return Path(os.environ.get("HOME", "~")).expanduser()
+    return Path.home()
 
 
 def frontmatter(path: Path) -> dict:

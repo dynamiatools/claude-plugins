@@ -29,6 +29,7 @@ import subprocess
 from pathlib import Path
 
 from .batches import valid_name
+from .compat import detach_kwargs
 from .core import Workspace, batch_of_cwd, batch_repos, die, git_ok, need_batch
 
 # Launchers searched on PATH when [ide] has no explicit command; the Toolbox folder is where JetBrains puts its scripts.
@@ -109,7 +110,7 @@ def launch(argv: list[str]) -> None:
     """Start the IDE detached; report it if the launcher fails straight away (a running IDE just keeps going)."""
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                start_new_session=True, text=True)
+                                text=True, **detach_kwargs())
     except OSError as e:
         die(f"could not start {argv[0]}: {e}")
     try:

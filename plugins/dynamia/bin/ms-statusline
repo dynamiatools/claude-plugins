@@ -22,7 +22,7 @@ from pathlib import Path
 def cache_dir():
     if os.environ.get("MS_CACHE_DIR"):
         return Path(os.environ["MS_CACHE_DIR"])
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path(os.environ.get("HOME", "~")).expanduser() / ".cache")
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(base) / "ms-workspace"
 
 
@@ -118,6 +118,10 @@ def fresh_status(path, now, max_age_min):
 
 
 def main():
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except AttributeError:
+        pass
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     except ValueError:

@@ -93,7 +93,7 @@ def copy_env(ws: Workspace, repo: str, dst: Path) -> None:
 
 def trust_dir(directory: Path) -> None:
     """Mark a directory as trusted so Claude skips the 'trust this folder' dialog (atomic write, symlink-safe)."""
-    cfg = Path(os.environ.get("HOME", "~")).expanduser() / ".claude.json"
+    cfg = Path.home() / ".claude.json"
     if not cfg.is_file():
         return
     real = Path(os.path.realpath(cfg))

@@ -4,7 +4,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from ms_workspace.compat import check  # noqa: E402
+from ms_workspace.compat import check, relaunch_utf8  # noqa: E402
+
+_rc = relaunch_utf8(__file__, sys.argv[1:])
+if _rc is not None:
+    sys.exit(_rc)
 
 _rc = check(sys.argv[1:])
 if _rc is not None:

@@ -16,7 +16,7 @@ SESSION_LEN, WEEK_LEN = 18000, 604800
 def cache_dir() -> Path:
     if os.environ.get("MS_CACHE_DIR"):
         return Path(os.environ["MS_CACHE_DIR"])
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path(os.environ.get("HOME", "~")).expanduser() / ".cache")
+    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(base) / "ms-workspace"
 
 

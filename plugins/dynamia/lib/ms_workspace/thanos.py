@@ -599,6 +599,8 @@ def _pick(ws: Workspace | None, args: list[str]) -> Path:
 
 
 def _group_alive(pgid: int) -> bool:
+    if not hasattr(os, "killpg"):   # Windows has no process groups: `thanos run` is refused there
+        return False
     try:
         os.killpg(pgid, 0)
         return True
@@ -655,6 +657,8 @@ def _run(ws: Workspace, args: list[str]) -> int:
     prog = os.path.basename(shlex.split(text)[0]) if text.strip() else ""
     if "$(" in text or "`" in text or kind == "block" or (kind != "allow" and prog not in RUNNABLE):
         die(f"refused: {why or 'this command is not one THANOS may start unattended'}. Run it directly so the normal permissions decide")
+    if os.name == "nt":
+        die("thanos run needs POSIX process groups and bash: run it inside WSL")
     name = _opt(flags, "--name", "") or f"{re.sub(r'[^A-Za-z0-9_-]', '-', prog)[:20]}-{len(st.get('procs') or []) + 1}"
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name) or any(p["name"] == name for p in st.get("procs") or []):
         die(f"invalid or repeated process name '{name}'")
