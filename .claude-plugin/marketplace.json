@@ -99,6 +99,11 @@
       "name": "dynamia-toolchain",
       "source": "./plugins/dynamia-toolchain",
       "description": "Download, check and switch JDKs (any distribution), Node.js with npm, Maven, Gradle, Go, Rust and the Android SDK, with verified checksums, in your home folder or in the repo (git-ignored) when you ask."
+    },
+    {
+      "name": "dynamia-wsl",
+      "source": "./plugins/dynamia-wsl",
+      "description": "Work between Windows and Linux on WSL 2: convert paths, open things in Windows, run Windows programs from Linux, fix line endings, debug networking, tune .wslconfig and share credentials."
     }
   ]
 }

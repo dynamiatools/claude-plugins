@@ -1,0 +1,11 @@
+{
+  "name": "dynamia-wsl",
+  "version": "0.1.0",
+  "author": {
+    "name": "Mario Serrano"
+  },
+  "description": "Daily work between Windows and Linux on WSL 2: convert paths, open things in Windows, run Windows programs from Linux, fix line endings, debug networking, tune .wslconfig and share credentials. Read-only checks first, one confirmed step at a time.",
+  "license": "MIT",
+  "homepage": "https://github.com/dynamiatools/claude-plugins/tree/master/plugins/dynamia-wsl",
+  "repository": "https://github.com/dynamiatools/claude-plugins"
+}
