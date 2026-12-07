@@ -27,7 +27,20 @@ cd /mnt/c && printf '%s' "$INSTRUCTION" | timeout 170 claude.exe --chrome -p --m
 - Use `printf`, not `echo`, for text with backslashes or leading dashes.
 - Pages on a WSL server: use `http://localhost:PORT`. Windows reaches WSL that way in NAT mode (see `network` if it does not).
 
-Optional flags the installed `claude.exe --help` lists, to keep calls cheap: `--model <alias>`, `--effort low`, `--max-budget-usd <n>`, `--append-system-prompt-file <path>` (a Windows path) for standing instructions, `--output-format json` (the result carries a `session_id`) and `--resume <session-id>` to continue the same helper session. Try them one at a time and drop one if the installed version rejects it.
+### Cheap and compact calls (tested with Claude Code 2.1.337 on Windows)
+
+```sh
+cd /mnt/c && printf '%s' "$INSTRUCTION" | timeout 170 claude.exe --chrome -p --model haiku --effort low \
+  --max-turns 8 --max-budget-usd 0.10 --output-format json \
+  --append-system-prompt-file 'C:\Users\<user>\.claude\browser-agent.md' \
+  --allowedTools 'mcp__claude-in-chrome__*' 2>&1 | tr -d '\r'
+```
+
+- `--model haiku` ran `claude-haiku-5-5`. Fall back to a bigger alias only if Haiku fails the task, and say so.
+- `--append-system-prompt-file` takes a **Windows** path. The file `browser-agent.md` next to this skill sets the compact answer format (`OK|FAIL`, at most 5 lines, no HTML) and the rules; copy it to the Windows `.claude` folder once, after the user agrees, and never overwrite an existing file. The Windows `%USERPROFILE%` is `cmd.exe /c "echo %USERPROFILE%"`.
+- `--output-format json` returns one JSON object: read `.result` (the answer), `.is_error`, `.num_turns`, `.total_cost_usd` and `.session_id`. Parse it with `python3 -I -c`, not by eye.
+- **Continue the same helper** with `--resume <session-id>` plus the same flags: it remembers the earlier task (a follow-up answered correctly in 1 turn). The context is cached, so a resumed call costs about the same as a fresh one; use it to keep the thread, not to save money.
+- Cost seen: about 0.016 USD per call, almost all of it the Windows install's own prompt (about 68k cached tokens of tools, plugins and global instructions), not the task. `--max-budget-usd` and `--max-turns` are the guard rails; a one-page task used all 8 turns, so do not set `--max-turns` lower than 8 without testing.
 
 ## 3. Write the instruction
 
@@ -44,6 +57,8 @@ The helper starts cold and has none of your context. Give it one task, the exact
 - `not connected`, no response, or the same failure twice: stop and ask the user (is the Windows browser open with the extension connected?). Do not loop.
 - A short answer that does not contain what you asked for means it did not do the task: say that instead of filling the gap.
 - Confirm tabs: the helper should close the tabs it opened; say if it did not.
+- Tabs: the extension keeps a "Claude" tab group and may create an empty tab in it, so a plain "open and close my tab" leaves one blank tab behind. `browser-agent.md` tells the helper to reuse that tab and close the whole group, and to end with `tabs: N left in my group` (expect 0).
+- Which browser answered: the helper labels itself "Chrome" because the extension is called Claude in Chrome. Check the real one with `tasklist.exe /FI "IMAGENAME eq msedge.exe" /NH` and the same for `chrome.exe`; the one that runs is the one it drives (on the author's machine only Edge was running).
 
 ## Safety
 
