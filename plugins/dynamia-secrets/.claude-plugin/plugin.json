@@ -1,0 +1,11 @@
+{
+  "name": "dynamia-secrets",
+  "version": "0.1.0",
+  "author": {
+    "name": "Mario Serrano"
+  },
+  "description": "Development secrets the agent can use but never sees: store them from the terminal, or from a phone as text encrypted for one machine and one use, then pass them to a command or to a local login form.",
+  "license": "MIT",
+  "homepage": "https://github.com/dynamiatools/claude-plugins/tree/master/plugins/dynamia-secrets",
+  "repository": "https://github.com/dynamiatools/claude-plugins"
+}
