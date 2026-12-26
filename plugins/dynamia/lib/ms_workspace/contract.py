@@ -63,10 +63,10 @@ def search(roots: list[tuple[str, Path]], name: str, max_lines: int) -> tuple[li
                     if re.match(r"\s*(import|export\s*\{|//|\*|/\*)", line):
                         continue   # `import type X from ...` and comments are not declarations
                     if exact.search(line):
-                        rel = path.relative_to(root)
+                        rel = path.relative_to(root).as_posix()
                         hits.append(f"{repo}/{rel}:{i + 1}\n" + "\n".join(declaration(exact, lines, i, max_lines)))
                     elif len(near) < CANDIDATES and (m := loose.search(line)):
-                        near.append(f"{repo}/{path.relative_to(root)}:{i + 1}  {m.group(0)}")
+                        near.append(f"{repo}/{path.relative_to(root).as_posix()}:{i + 1}  {m.group(0)}")
     return hits, near
 
 

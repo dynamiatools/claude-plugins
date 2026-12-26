@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On, Timer } from 'claude-code'
 
+import { launch } from './launch'
 import type { ThanosView } from './thanos-view'
 import { bar, bullet, clip, counts, glyph, killArgv, panelArgv, parsePanel, splitTask, statusLine, wrap } from './thanos-view'
 
@@ -15,7 +16,7 @@ let last = ''
 
 // Asks the tool for the mission of this session and redraws only when something changed.
 async function refresh($: EngineInterface) {
-  const out = await $.process.run(panelArgv($.plugin.root, await $.session.id()))
+  const out = await $.process.run(launch(panelArgv($.plugin.root, await $.session.id())))
   const text = out.exitCode === 0 ? out.stdout.trim() : ''
   if (text === last) return
   last = text
@@ -39,7 +40,7 @@ function startTicker($: EngineInterface) {
 // The ui.press hook lives in register.tsx (one per event); it calls this for the panel's buttons.
 export async function thanosPress($: EngineInterface, element: string) {
   if (!element.startsWith('thanos-kill:')) return
-  await $.process.run(killArgv($.plugin.root, element.slice('thanos-kill:'.length), await $.session.id()))
+  await $.process.run(launch(killArgv($.plugin.root, element.slice('thanos-kill:'.length), await $.session.id())))
   await refresh($)
 }
 

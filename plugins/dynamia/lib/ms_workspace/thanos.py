@@ -1108,10 +1108,13 @@ def hook_guard() -> int:
         path = inp.get("file_path") or inp.get("notebook_path") or ""
         if not path:
             return 0
+        from .compat import native_path
         from .thanos_guard import inside
         cwd = payload.get("cwd") or os.getcwd()
         base = os.path.basename(path)
-        if not inside(path, m, cwd) or base == STATE or "/.git/" in os.path.realpath(os.path.join(cwd, path)) + "/":
+        if os.name == "nt":   # names there ignore case and trailing dots or spaces
+            base = STATE if base.rstrip(". ").lower() == STATE.lower() else base
+        if not inside(path, m, cwd) or base == STATE or "/.git/" in os.path.realpath(os.path.join(cwd, native_path(path))).replace(os.sep, "/") + "/":
             print(f"THANOS blocked: {tool} outside the batch worktree or on its own state ({path}). Edit only files inside {m['batch_path']}. "
                   f"Record it with: ms-workspace thanos block \"{tool} {base}\" and continue with another task.", file=sys.stderr)
             return 2

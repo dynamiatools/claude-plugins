@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { DevVar, Draft } from '../types'
 import { addArgv, listArgv, parseAdd, parseListing, rmArgv } from './devenv'
+import { launch } from './launch'
 import { panelInput, panelPress, panelSelect, registerPanelCommands, registerPanels } from './panels'
 import { registerThanos, registerThanosCommands, thanosPress } from './thanos-panel'
 
@@ -15,7 +16,7 @@ const ALL = 'all'
 
 // One place that calls the command-line tool, which owns the edits to workspace.toml.
 async function tool($: EngineInterface, argv: string[]) {
-  const out = await $.process.run(argv)
+  const out = await $.process.run(launch(argv))
 
   return { ok: out.exitCode === 0, text: (out.stdout || out.stderr).trim() }
 }

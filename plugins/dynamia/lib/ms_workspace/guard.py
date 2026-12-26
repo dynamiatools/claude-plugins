@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import sys
 
+from .compat import is_within
 from .core import batch_dirname, find_workspace_root
 
 SEPARATORS = {"&&", "||", ";", "|", "&", "\n", "(", ")", "{", "}"}
@@ -64,12 +65,18 @@ def _segments(command: str) -> list[list[str]]:
     return segs
 
 
+def _program(word: str) -> str:
+    """The name of a program: `/usr/bin/git`, and on Windows also `C:/Program Files/Git/cmd/GIT.EXE`."""
+    name = os.path.basename(word)
+    return re.sub(r"\.(exe|cmd|bat)$", "", name.lower()) if os.name == "nt" else name
+
+
 def _strip(seg: list[str]) -> list[str]:
     """Drop leading VAR=value assignments and wrapper commands so the real program comes first."""
     i = 0
     while i < len(seg):
         t = seg[i]
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t) or os.path.basename(t) in WRAPPERS or (t.startswith("-") and i > 0):
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t) or _program(t) in WRAPPERS or (t.startswith("-") and i > 0):
             i += 1
         else:
             break
@@ -146,7 +153,7 @@ def analyze(command: str, depth: int = 0, asks: list[str] | None = None, ctx: Ct
         seg = _strip(seg)
         if not seg:
             continue
-        prog, args = os.path.basename(seg[0]), seg[1:]
+        prog, args = _program(seg[0]), seg[1:]
         if prog in SHELLS and "-c" in args and depth < 3:
             idx = args.index("-c")
             if idx + 1 < len(args):
@@ -194,7 +201,7 @@ def confirm_reasons(root, command: str) -> list[str]:
     ws = None
     for seg in segs:
         seg = _strip(seg)
-        if not seg or os.path.basename(seg[0]) != "ms-workspace":
+        if not seg or _program(seg[0]) != "ms-workspace":
             continue
         args = seg[1:]
         words = [a for a in args if not a.startswith("-")]
@@ -245,7 +252,7 @@ def _context(root) -> Ctx | None:
     """Current branch of the worktree the command runs in, and the base/release branches of the workspace.
     None (so a push stays blocked) outside a batch worktree or when git cannot say."""
     cwd = os.getcwd()
-    if not any((cwd + "/").startswith(str(root / n) + "/") for n in {".batches", batch_dirname(root)}):
+    if not any(is_within(cwd, root / n) for n in {".batches", batch_dirname(root)}):
         return None
     try:
         out = subprocess.run(["git", "branch", "--show-current"], cwd=cwd, capture_output=True, text=True, timeout=3)
@@ -267,7 +274,7 @@ def _context(root) -> Ctx | None:
 THANOS_START = re.compile(r"\bms-workspace\s+thanos\s+(start|resume|extend)\b")
 
 
-def _thanos_step(command: str, sid: str) -> int | None:
+def _thanos_step(command: str, sid: str, powershell: bool = False) -> int | None:
     """During a THANOS mission the strict profile decides: block, approve without a prompt, or (None) leave it to the rest of the guard.
     It also tells the mission which session is starting it, because only a hook knows the session id."""
     try:
@@ -292,7 +299,7 @@ def _thanos_step(command: str, sid: str) -> int | None:
         print(f"THANOS blocked: {why}. Do not look for a way around it: record it with ms-workspace thanos block \"<what and why>\", "
               "park that task ([!] in THANOS.md) and continue with another one.", file=sys.stderr)
         return 2
-    if kind == "allow":
+    if kind == "allow" and not powershell:   # the parser reads POSIX shells: good enough to block, not to approve
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                                  "permissionDecisionReason": "THANOS: known-safe command inside the batch"}}))
         return 0
@@ -304,6 +311,11 @@ def _thanos_step(command: str, sid: str) -> int | None:
     return None
 
 
+def _posix_words(command: str) -> str:
+    """A PowerShell command in the form the parser reads: there a backslash is a plain character and a backtick joins lines."""
+    return re.sub(r"`\r?\n", " ", command).replace("\\", "/")
+
+
 def cmd_guard() -> int:
     try:
         payload = json.loads(sys.stdin.read())
@@ -313,10 +325,11 @@ def cmd_guard() -> int:
         return 0
     if not isinstance(command, str) or not command:
         return 0
-    command = strip_heredocs(command)
+    powershell = payload.get("tool_name") == "PowerShell"
+    command = _posix_words(command) if powershell else strip_heredocs(command)
     if cwd and os.path.isdir(cwd):
         os.chdir(cwd)
-    decided = _thanos_step(command, payload.get("session_id") or "")
+    decided = _thanos_step(command, payload.get("session_id") or "", powershell)
     if decided is not None:
         return decided
     root = find_workspace_root()
@@ -328,7 +341,7 @@ def cmd_guard() -> int:
     names = {".batches", batch_dirname(root)}
     confirm = confirm_reasons(root, command)
     # Inside a batch, or reaching into one from elsewhere (`cd .batches/b/lib && git push`).
-    if not (any((os.getcwd() + "/").startswith(str(root / n) + "/") for n in names) or any(n in command for n in names)):
+    if not (any(is_within(os.getcwd(), root / n) for n in names) or any(n in command for n in names)):
         if confirm:
             _ask(root, command, "; ".join(confirm) + ".")
         return 0

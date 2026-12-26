@@ -9,9 +9,12 @@ import subprocess
 import time
 from pathlib import Path
 
+from .compat import WINDOWS, current_user, force_kill_signal, is_within
 from .core import Workspace, die, int_arg
 
-PROTECTED = re.compile(r"(^|/)(systemd|init|launchd|sshd|tmux|screen|login|dbus-daemon|claude)(\s|$|:)")
+PROTECTED = re.compile(r"(^|/)(systemd|init|launchd|sshd|tmux|screen|login|dbus-daemon|claude)(\s|$|:)"
+                       + (r"|(^|/)(explorer|csrss|winlogon|wininit|lsass|services|svchost|dwm|sihost|wsl|wslhost|wslservice|WindowsTerminal|OpenConsole|conhost)(\s|$)"
+                          if WINDOWS else ""), re.I if WINDOWS else 0)
 DEV_TOOLS = re.compile(r"(^|/)(java|node|npm|npx|pnpm|yarn|mvn|gradle|python3?|uvicorn|gunicorn|flask|vite|next|nuxt|esbuild|webpack|cloudflared|docker-proxy)(\s|$)")
 
 
@@ -45,8 +48,10 @@ def fmt_age(s: int) -> str:
 
 
 def snapshot() -> list[Proc]:
-    if os.name == "nt" or not shutil.which("ps"):
-        die("ps is not available on this system (on Windows use WSL, or Task Manager)")
+    if WINDOWS:
+        return _windows_snapshot()
+    if not shutil.which("ps"):
+        die("ps is not available on this system")
     r = subprocess.run(["ps", "-axo", "pid=,ppid=,user=,pcpu=,pmem=,rss=,etime=,stat=,args="], capture_output=True, text=True)
     out = []
     for line in r.stdout.splitlines():
@@ -60,7 +65,25 @@ def snapshot() -> list[Proc]:
     return out
 
 
+def _windows_snapshot() -> list[Proc]:
+    from . import winproc
+    total, out = winproc.memory_kb().get("MemTotal") or 1, []
+    for pid, ppid, exe in winproc.processes():
+        d = winproc.details(pid) or {"mine": False, "cmd": "", "cpu": 0, "age": 0, "rss": 0}
+        out.append(Proc(pid, ppid, current_user() if d["mine"] else "(other)", round(d["cpu"] / max(1, d["age"]) * 100, 1), round(d["rss"] / total * 100, 1),
+                        d["rss"], d["age"], "", d["cmd"] or exe))
+    return out
+
+
+def plain(cmd: str) -> str:
+    """A command line as the patterns below expect it: Windows writes `"C:\\x\\node.exe" a`, they look for `/node a`."""
+    return re.sub(r"\.(exe|cmd|bat|com)(?=\s|$)", "", cmd.replace('"', "").replace("\\", "/"), flags=re.I) if WINDOWS else cmd
+
+
 def cwd_of(pid: int) -> str:
+    if WINDOWS:
+        from .winproc import details
+        return (details(pid) or {}).get("cwd", "")
     try:
         return os.readlink(f"/proc/{pid}/cwd")
     except OSError:
@@ -77,7 +100,15 @@ def ancestors(procs: list[Proc]) -> set[int]:
 
 
 def procs_in_dir(directory: Path) -> list[tuple[int, str]]:
-    """Processes of the current user whose working directory is inside `directory` (Linux; empty elsewhere)."""
+    """Processes of the current user whose working directory is inside `directory` (Linux and Windows; empty elsewhere)."""
+    if WINDOWS:
+        from . import winproc
+        mine, root, found = ancestors(snapshot()), str(directory.resolve()), []
+        for pid, _, exe in winproc.processes():
+            d = winproc.details(pid) if pid not in mine and pid != os.getpid() else None
+            if d and d["mine"] and d["cwd"] and is_within(d["cwd"], root):
+                found.append((pid, (d["cmd"] or exe)[:80]))
+        return found
     if not Path("/proc/self").exists():
         return []
     root, me, found = str(directory.resolve()), os.getuid(), []
@@ -96,6 +127,11 @@ def procs_in_dir(directory: Path) -> list[tuple[int, str]]:
     return found
 
 
+def itself() -> set[int]:
+    """This command: its own process, and on Windows also the launcher that started it again in UTF-8 mode."""
+    return {os.getpid(), os.getppid()} if WINDOWS else {os.getpid()}
+
+
 def label_for(ws: Workspace | None, cwd: str) -> str:
     if not cwd or ws is None:
         return cwd
@@ -111,7 +147,7 @@ def cmd_top(args: list[str]) -> int:
     top, by, user, text = 10, "cpu", "", ""
     if "--mine" in args:
         args = [a for a in args if a != "--mine"]
-        user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+        user = current_user()
     it = iter(args)
     for a in it:
         if a == "--top":
@@ -129,7 +165,7 @@ def cmd_top(args: list[str]) -> int:
             text = next(it, "").lower()
         else:
             die(f"ps: unknown option {a}")
-    procs = [p for p in snapshot() if (not user or p.user == user) and (not text or text in p.cmd.lower()) and p.pid != os.getpid()]
+    procs = [p for p in snapshot() if (not user or p.user == user) and (not text or text in p.cmd.lower()) and p.pid not in itself()]
     procs.sort(key=lambda p: -(p.cpu if by == "cpu" else p.rss))
     print(f"{len(procs)} processes; top {min(top, len(procs))} by {by} (cpu is ps's average since the process started)")
     for p in procs[:top]:
@@ -144,7 +180,7 @@ def cmd_tree(args: list[str]) -> int:
     kids: dict[int, list[Proc]] = {}
     for p in procs:
         kids.setdefault(p.ppid, []).append(p)
-    roots = [p for p in procs if (str(p.pid) == args[0] or (not args[0].isdigit() and args[0].lower() in p.cmd.lower())) and p.pid != os.getpid()]
+    roots = [p for p in procs if (str(p.pid) == args[0] or (not args[0].isdigit() and args[0].lower() in p.cmd.lower())) and p.pid not in itself()]
     if not roots:
         print("(nothing matches)")
         return 0
@@ -167,7 +203,7 @@ def cmd_tree(args: list[str]) -> int:
 def cmd_find(args: list[str]) -> int:
     if not args:
         die("usage: ps find <text>")
-    hits = [p for p in snapshot() if args[0].lower() in p.cmd.lower() and p.pid != os.getpid() and "ms-workspace ps find" not in p.cmd]
+    hits = [p for p in snapshot() if args[0].lower() in p.cmd.lower() and p.pid not in itself() and "ms-workspace ps find" not in p.cmd]
     print(f"{len(hits)} match(es)")
     for p in hits[:30]:
         print(p.line())
@@ -177,7 +213,11 @@ def cmd_find(args: list[str]) -> int:
 def listeners() -> list[dict]:
     """Listening TCP sockets with their owning process (ss on Linux, lsof elsewhere)."""
     rows = []
-    if shutil.which("ss"):
+    if WINDOWS:
+        from . import winproc
+        names = {pid: exe for pid, _, exe in winproc.processes()}
+        rows = [{"port": port, "addr": addr, "pid": pid, "proc": names.get(pid, "?")} for addr, port, pid in winproc.listeners()]
+    elif shutil.which("ss"):
         out = subprocess.run(["ss", "-ltnpH"], capture_output=True, text=True).stdout
         for line in out.splitlines():
             parts = line.split()
@@ -241,10 +281,10 @@ def cmd_leftovers(ws, args: list[str]) -> int:
     if "--limit" in args:
         limit = int_arg(iter(args[args.index("--limit") + 1:]), "--limit", limit)
     procs = snapshot()
-    skip, me = ancestors(procs), os.environ.get("USER") or os.environ.get("LOGNAME")
+    skip, me = ancestors(procs), current_user()
     found = []
     for p in procs:
-        if p.pid in skip or p.pid == os.getpid() or (me and p.user != me) or PROTECTED.search(p.cmd) or not DEV_TOOLS.search(p.cmd):
+        if p.pid in skip or p.pid == os.getpid() or (me and p.user != me) or PROTECTED.search(plain(p.cmd)) or not DEV_TOOLS.search(plain(p.cmd)):
             continue
         if p.age >= hours * 3600 or p.ppid == 1:
             found.append(p)
@@ -257,13 +297,14 @@ def cmd_leftovers(ws, args: list[str]) -> int:
 
 
 def cmd_kill(ws, args: list[str]) -> int:
-    yes, sig, pids, it = "--yes" in args, signal.SIGTERM, [], iter(a for a in args if a != "--yes")
+    yes, sig, signame, pids, it = "--yes" in args, signal.SIGTERM, "TERM", [], iter(a for a in args if a != "--yes")
     for a in it:
         if a == "--signal":
             name = next(it, "TERM").upper().removeprefix("SIG")
             if name not in ("TERM", "KILL", "INT", "HUP"):
                 die("--signal is TERM, KILL, INT or HUP")
-            sig = getattr(signal, "SIG" + name, None)
+            sig = getattr(signal, "SIG" + name, force_kill_signal() if name == "KILL" else None)
+            signame = name
             if sig is None:
                 die(f"--signal {name} does not exist on this system")
         elif a.isdigit():
@@ -272,23 +313,22 @@ def cmd_kill(ws, args: list[str]) -> int:
             die(f"ps kill: unexpected argument '{a}'")
     if not pids:
         die("usage: ps kill <pid...> [--signal TERM|KILL|INT|HUP] [--yes]")
-    signame = sig.name.removeprefix("SIG")
     procs = {p.pid: p for p in snapshot()}
-    mine, me = ancestors(list(procs.values())), os.environ.get("USER") or os.environ.get("LOGNAME")
+    mine, me = ancestors(list(procs.values())), current_user()
     bad = False
     for pid in pids:
         p = procs.get(pid)
-        if p is None:
-            print(f"  {pid}: no such process")
-            bad = True
-        elif pid <= 1 or pid in mine or pid == os.getpid():
+        if pid <= 1 or pid in mine or pid == os.getpid():
             print(f"  {pid}: refused, it is this session or one of its parents")
+            bad = True
+        elif p is None:
+            print(f"  {pid}: no such process")
             bad = True
         elif me and p.user != me:
             print(f"  {pid}: refused, it belongs to {p.user}")
             bad = True
-        elif PROTECTED.search(p.cmd):
-            hint = kill_hint(p.cmd)
+        elif PROTECTED.search(plain(p.cmd)):
+            hint = kill_hint(plain(p.cmd))
             print(f"  {pid}: refused, protected process ({p.cmd[:50]})" + (f"; {hint}" if hint else ""))
             bad = True
         elif not yes:

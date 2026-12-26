@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .compat import program
 from .core import Workspace, die, git_ok, git_out, toplevel
 from .release import areas, commits, render
 
@@ -132,7 +133,7 @@ def cmd_promote(ws: Workspace, args: list[str]) -> int:
                 body = Path(body_file).read_text()
             except OSError as e:
                 die(f"promote: cannot read {body_file}: {e}")
-        p = subprocess.run(["gh", "pr", "create", "--base", to, "--head", base, "--title", title or f"Promote {base} to {to}",
+        p = subprocess.run([program("gh"), "pr", "create", "--base", to, "--head", base, "--title", title or f"Promote {base} to {to}",
                             "--body", body or _body(repo, base, to, pending, head, d, dst, src)], cwd=d)
         if p.returncode != 0:
             ws.log("promote", "fail", repo, "", f"{base} -> {to}: gh pr create failed")

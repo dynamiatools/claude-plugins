@@ -147,7 +147,7 @@ BIN_NAMES = ("ms-workspace", "ms-statusline")
 
 
 def bin_dir() -> Path:
-    return Path(os.environ.get("BIN_DIR") or Path(os.environ.get("HOME", "~")).expanduser() / ".local" / "bin")
+    return Path(os.environ.get("BIN_DIR") or Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin")
 
 
 def _backup(path: Path, report: list[str]) -> None:
@@ -223,6 +223,20 @@ def is_cached(root: Path) -> bool:
     return len(parts) >= 5 and parts[-4] == "cache" and parts[-5] == "plugins" and parts[-2] == "dynamia"
 
 
+def _link_target(path: Path) -> str:
+    return os.readlink(path).removeprefix("\\\\?\\")   # Windows returns the extended form of the path
+
+
+def _link(dst: Path, src: Path) -> None:
+    """A symlink; on Windows, where making one needs Developer Mode or an administrator, a script that runs the same file."""
+    try:
+        dst.symlink_to(src)
+    except OSError:
+        if os.name != "nt":
+            raise
+        dst.write_text(f'#!/bin/sh\n{LAUNCHER_MARK} (managed by /dynamia:setup)\nexec "{src.as_posix()}" "$@"\n', newline="\n")
+
+
 def _is_launcher(path: Path) -> bool:
     try:
         return path.is_file() and not path.is_symlink() and LAUNCHER_MARK in path.read_text()[:200]
@@ -237,7 +251,7 @@ def global_bin(root: Path, dry: bool, undo: bool) -> list[str]:
     launcher = is_cached(root)
     for name in BIN_NAMES:
         src, dst = root / "bin" / name, dest / name
-        old_link = dst.is_symlink() and os.readlink(dst).endswith(f"/bin/{name}")
+        old_link = dst.is_symlink() and os.readlink(dst).replace(os.sep, "/").endswith(f"/bin/{name}")
         ours = old_link or _is_launcher(dst)
         text = LAUNCHER % {"name": name}
         if undo:
@@ -247,7 +261,7 @@ def global_bin(root: Path, dry: bool, undo: bool) -> list[str]:
                     dst.unlink()
         elif launcher and _is_launcher(dst) and dst.read_text() == text:
             report.append(f"present  launcher {dst}")
-        elif not launcher and dst.is_symlink() and os.readlink(dst) == str(src):
+        elif not launcher and dst.is_symlink() and _link_target(dst) == str(src):
             report.append(f"present  link {dst}")
         elif ours or not dst.exists() and not dst.is_symlink():
             what = f"launcher {dst} (runs the newest installed plugin)" if launcher else f"link {dst} -> {src}"
@@ -257,13 +271,13 @@ def global_bin(root: Path, dry: bool, undo: bool) -> list[str]:
                 if ours:
                     dst.unlink()
                 if launcher:
-                    dst.write_text(text)
+                    dst.write_text(text, newline="\n")
                     dst.chmod(0o755)
                 else:
-                    dst.symlink_to(src)
+                    _link(dst, src)
         else:
             report.append(f"kept     {dst} already exists and is not ours")
-    if not undo and str(dest) not in os.environ.get("PATH", "").split(":"):
+    if not undo and str(dest) not in os.environ.get("PATH", "").split(os.pathsep):
         report.append(f"note     {dest} is not in PATH; add it to your shell profile")
     return report
 
@@ -333,7 +347,7 @@ def setup_problem() -> str | None:
         if not cmd:
             return "the usage status line is not installed"
         if cmd.endswith("ms-statusline"):  # ours; another status line is the user's choice
-            exists = Path(cmd).exists() if "/" in cmd else shutil.which(cmd) is not None
+            exists = Path(cmd).exists() if "/" in cmd or os.sep in cmd else shutil.which(cmd) is not None
             if not exists:
                 return f"the status line points to a missing file ({cmd})"
         for name in BIN_NAMES:

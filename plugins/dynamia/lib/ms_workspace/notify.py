@@ -27,6 +27,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
+from .compat import bash
 from .core import Workspace, die
 from .gate import ASSIGNMENT, SECRET_PATTERNS
 from .usage import cache_dir
@@ -93,7 +94,7 @@ def _send(cfg: dict, kind: str, title: str, message: str, priority: str) -> tupl
     try:
         if kind == "command":
             env = {**os.environ, "MS_NOTIFY_TITLE": title, "MS_NOTIFY_MESSAGE": message, "MS_NOTIFY_PRIORITY": priority}
-            r = subprocess.run(["bash", "-c", cfg["command"]], env=env, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+            r = subprocess.run([bash(), "-c", cfg["command"]], env=env, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
             return r.returncode == 0, "sent through the local command" if r.returncode == 0 else f"the command failed: {(r.stderr or r.stdout).strip()[:120]}"
         url = cfg.get("url", "")
         if urlsplit(url).scheme not in ("http", "https"):

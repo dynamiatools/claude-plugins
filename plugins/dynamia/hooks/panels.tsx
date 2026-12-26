@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
+import { launch } from './launch'
 import type { Note } from './views'
 import { addNoteArgv, forgetArgv, logArgv, notesArgv, parseNotes } from './views'
 
@@ -12,7 +13,7 @@ const panelNote = atom({ plugin: 'dynamia', key: 'panelNote' } as const, '')
 const TYPES = ['decision', 'lesson', 'gotcha', 'handoff']
 
 async function run($: EngineInterface, argv: string[]) {
-  const out = await $.process.run(argv)
+  const out = await $.process.run(launch(argv))
 
   return { ok: out.exitCode === 0, text: (out.stdout || out.stderr).trim() }
 }

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import time
 
+from .compat import program
 from .core import Workspace, die
 
 SENSITIVE = re.compile(r"(secret|passw(or)?d|token|api[-_]?key|credential|private|auth)", re.I)
@@ -20,7 +21,7 @@ def docker(*args: str, timeout: float = 30) -> subprocess.CompletedProcess:
     if not shutil.which("docker"):
         die("docker is not installed or not in PATH")
     try:
-        r = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([program("docker"), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         die(f"docker {args[0]} timed out after {timeout:g}s")
     if r.returncode != 0:

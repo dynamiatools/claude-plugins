@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from .compat import lock_file
+from .compat import is_within, lock_file
 
 
 class MsError(Exception):
@@ -118,7 +118,7 @@ class Workspace:
         return self.project / repo
 
     def contains(self, cwd: str) -> bool:
-        return cwd == str(self.project) or cwd.startswith(str(self.project) + "/")
+        return is_within(cwd, self.project)
 
     def rel_parts(self, cwd: str) -> tuple[str, ...] | None:
         """cwd as path parts below the workspace folder, else below the project folder; None when outside both."""

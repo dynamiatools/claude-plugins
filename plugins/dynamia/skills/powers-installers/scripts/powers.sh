@@ -62,7 +62,10 @@ remote_script() {
 
 # --- per-tool install / remove -------------------------------------------------
 do_install() { case "$1" in
-  uv)              remote_script https://astral.sh/uv/install.sh sh ;;
+  uv)              if [[ "$(uname -s)" == MINGW* ]] && ! command -v unzip >/dev/null 2>&1; then   # Git Bash has no unzip, which the script needs
+                     step "install package" winget install --id astral-sh.uv --exact
+                     say "  next     open a new terminal so uv is in PATH"
+                   else remote_script https://astral.sh/uv/install.sh sh; fi ;;
   rtk)             remote_script https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh sh
                    say "  next     rtk init -g   (installs the Claude Code hook; then restart Claude Code)" ;;
   codebase-memory) remote_script https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/main/install.sh bash

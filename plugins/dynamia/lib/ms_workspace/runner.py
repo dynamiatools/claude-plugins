@@ -12,6 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .compat import bash
 from .core import (Workspace, ahead_of_base, batch_of_cwd, batch_repos, changed_files, die, git, git_out, modules_of,
                    need_batch, toplevel, topo)
 
@@ -24,7 +25,7 @@ def _run_locked(ws: Workspace, cmd: str, cwd: Path, timeout: float, env: dict | 
     """Run `bash -c cmd` under the workspace heavy lock; returns (exit code, output file path)."""
     fd, out = tempfile.mkstemp(prefix="ms-ws-")
     with os.fdopen(fd, "w") as fh, ws.heavy_lock(timeout):
-        rc = subprocess.run(["bash", "-c", cmd], cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env).returncode
+        rc = subprocess.run([bash(), "-c", cmd], cwd=cwd, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env).returncode
     return rc, out
 
 

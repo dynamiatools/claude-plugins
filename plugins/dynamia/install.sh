@@ -16,6 +16,8 @@
 #   CLAUDE_HOME   target config dir (default: $CLAUDE_CONFIG_DIR, else ~/.claude)
 #   BIN_DIR       where bin/* tools are linked (default: ~/.local/bin)
 set -euo pipefail
+# Git Bash copies instead of linking unless told otherwise. Real links on Windows need Developer Mode.
+case "$(uname -s)" in MINGW*|MSYS*) export MSYS=winsymlinks:nativestrict ;; esac
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLAUDE_HOME="${CLAUDE_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}"

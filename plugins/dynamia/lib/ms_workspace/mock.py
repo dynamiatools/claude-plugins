@@ -25,7 +25,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from .apitest import jpath, mask_body, mask_headers, Env, same
-from .compat import detach_kwargs, force_kill_signal, pid_alive
+from .compat import WINDOWS, detach_kwargs, force_kill_signal, pid_alive
 from .core import MsError, Workspace, die
 from .usage import cache_dir
 
@@ -69,13 +69,21 @@ def alive(pid: int) -> bool:
     return True
 
 
+def answers(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
 def read_state(ws, name: str) -> dict | None:
     f = state_root(ws) / name / "server.json"
     try:
         info = json.loads(f.read_text())
     except (OSError, ValueError):
         return None
-    info["alive"] = alive(info["pid"])
+    info["alive"] = alive(info["pid"]) and answers(info["port"])   # a pid alone may already belong to another program
     return info
 
 
@@ -229,6 +237,13 @@ def serve_main(argv: list[str]) -> None:
             if delay:
                 time.sleep(delay / 1000)
             data_bytes = payload.encode()
+            # recorded before answering: whoever has the answer can already read the record
+            record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "method": self.command, "path": parts.path, "query": query,
+                      "headers": mask_headers(headers, masker), "body": mask_body(raw, masker) if raw else "",
+                      "route": idx, "route_name": routes[idx][0]["name"] if idx is not None else None,
+                      "status": status, "ms": round((time.perf_counter() - started) * 1000, 1)}
+            with lock, open(log_file, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, separators=(",", ":"), ensure_ascii=False) + "\n")
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             for k, v in extra.items():
@@ -239,16 +254,13 @@ def serve_main(argv: list[str]) -> None:
                 self.wfile.write(data_bytes)
             except (BrokenPipeError, ConnectionResetError):
                 pass
-            record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "method": self.command, "path": parts.path, "query": query,
-                      "headers": mask_headers(headers, masker), "body": mask_body(raw, masker) if raw else "",
-                      "route": idx, "route_name": routes[idx][0]["name"] if idx is not None else None,
-                      "status": status, "ms": round((time.perf_counter() - started) * 1000, 1)}
-            with lock, open(log_file, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, separators=(",", ":"), ensure_ascii=False) + "\n")
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = handle_any
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class Server(http.server.ThreadingHTTPServer):
+        allow_reuse_address = not WINDOWS   # there it lets two servers share one port
+
+    server = Server(("127.0.0.1", port), Handler)
     server.daemon_threads = True
 
     def stop(*_):

@@ -10,6 +10,7 @@ import sys
 import time
 from pathlib import Path
 
+from .compat import bash, program
 from .core import (MsError, Workspace, ahead_of_base, base_ref, batch_of_cwd, batch_repos, changed_files, die, git,
                    git_ok, git_out, modules_of, need_batch, run, toplevel, topo)
 
@@ -92,14 +93,15 @@ def copy_env(ws: Workspace, repo: str, dst: Path) -> None:
 
 
 def trust_dir(directory: Path) -> None:
-    """Mark a directory as trusted so Claude skips the 'trust this folder' dialog (atomic write, symlink-safe)."""
+    """Mark a directory as trusted so Claude skips the 'trust this folder' dialog (atomic write, symlink-safe).
+    Claude Code writes these keys with forward slashes on Windows too."""
     cfg = Path.home() / ".claude.json"
     if not cfg.is_file():
         return
     real = Path(os.path.realpath(cfg))
     try:
         data = json.loads(real.read_text())
-        data.setdefault("projects", {}).setdefault(str(directory), {})["hasTrustDialogAccepted"] = True
+        data.setdefault("projects", {}).setdefault(directory.as_posix(), {})["hasTrustDialogAccepted"] = True
         tmp = real.with_name(f"{real.name}.ms-{os.getpid()}.tmp")
         tmp.write_text(json.dumps(data, indent=2))
         shutil.copymode(real, tmp)
@@ -137,7 +139,7 @@ def cmd_env(ws: Workspace, args: list[str]) -> int:
         if setup and cmd:
             print(f"    setup: {cmd}")
             with ws.heavy_lock(1800):
-                r = subprocess.run(["bash", "-c", cmd], cwd=d, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=ws.run_env(repo))
+                r = subprocess.run([bash(), "-c", cmd], cwd=d, capture_output=True, text=True, stdin=subprocess.DEVNULL, env=ws.run_env(repo))
             if r.returncode == 0:
                 ws.log("env.setup", "ok", repo, batch, cmd)
             else:
@@ -573,7 +575,7 @@ def _ship(ws: Workspace, args: list[str]) -> int:
             checks = "- Unit tests (t1): passed" + ("" if skip_e2e else "\n- End-to-end: passed") + ("\n- Smoke checks: passed" if smoke and not skip_smoke else "")
             title, body = pr_text(wt, base, batch, pr_title, pr_body, checks)
             try:
-                p = subprocess.run(["gh", "pr", "create", "--base", base, "--head", place[r][1], "--title", title, "--body", body],
+                p = subprocess.run([program("gh"), "pr", "create", "--base", base, "--head", place[r][1], "--title", title, "--body", body],
                                    cwd=wt, stdout=subprocess.PIPE, text=True)
                 found = PR_URL.search(p.stdout or "")
                 pr_url = found.group(0) if found else ""
@@ -648,6 +650,8 @@ def cmd_clean(ws: Workspace, args: list[str]) -> int:
     running = procs_in_dir(ws.batch_dir / batch)
     if running:
         listing = "; ".join(f"{pid} ({cmd})" for pid, cmd in running[:5])
+        if os.name == "nt" and force:   # stop before anything is touched: the files would go and the folder would stay
+            die(f"Windows cannot delete a folder that a process uses: {listing}. Stop them first (ms-workspace ps kill <pid> --yes); nothing was removed")
         if not force:
             from .procs import kill_hint
             hints = sorted({h for _, cmd in running if (h := kill_hint(cmd))})
@@ -659,10 +663,10 @@ def cmd_clean(ws: Workspace, args: list[str]) -> int:
         main_wt = ws.batch_dir / batch / r
         ibranch = int_branch(ws, batch, r)   # read it before the worktree goes away
         for wt in sorted((ws.batch_dir / batch / ".agents").glob(f"*/{r}")):
-            res = git(main_wt, "worktree", "remove", *flags, str(wt))
+            res = git(ws.repo_dir(r), "worktree", "remove", *flags, str(wt))
             if res.returncode != 0:
                 die(f"{r}: could not remove {wt}: {res.stderr.strip()}")
-        res = git(main_wt, "worktree", "remove", *flags, str(main_wt))
+        res = git(ws.repo_dir(r), "worktree", "remove", *flags, str(main_wt))   # not from inside: Windows cannot delete a folder in use
         if res.returncode != 0:
             die(f"{r}: could not remove {main_wt}: {res.stderr.strip()}")
         refs = git_out(ws.repo_dir(r), "for-each-ref", "--format=%(refname:short)", f"refs/heads/agent/{batch}/")

@@ -19,6 +19,11 @@ import time
 import unittest
 from pathlib import Path
 
+if os.name == "nt" and not sys.flags.utf8_mode:   # files default to the ANSI code page there: read and write the tests' own as UTF-8
+    _read, _write = Path.read_text, Path.write_text
+    Path.read_text = lambda self, encoding="utf-8", **kw: _read(self, encoding=encoding, **kw)
+    Path.write_text = lambda self, data, encoding="utf-8", **kw: _write(self, data, encoding=encoding, **kw)
+
 REPO = Path(__file__).resolve().parent.parent
 BIN = os.environ.get("MS_WORKSPACE_BIN", str(REPO / "bin" / "ms-workspace"))
 STATUSLINE = str(REPO / "bin" / "ms-statusline")
@@ -48,7 +53,36 @@ unit = "echo unit-app"
 
 
 def run(cmd, cwd=None, env=None, input=None):
-    return subprocess.run(cmd, cwd=cwd, env=env, input=input, text=True, capture_output=True)
+    if os.name == "nt" and str(cmd[0]) in (BIN, STATUSLINE):  # no shebang on Windows
+        cmd = [sys.executable, *cmd]
+    return subprocess.run(cmd, cwd=cwd, env=env, input=input, text=True, encoding="utf-8", capture_output=True)
+
+
+WINDOWS = os.name == "nt"
+sys.path.insert(0, str(REPO / "lib"))
+from ms_workspace.compat import bash, force_kill_signal, pid_alive  # noqa: E402
+
+SH = [bash()] if WINDOWS else []   # what starts a shell script
+
+
+def stub(path, text):
+    """An executable script. Windows runs no `#!` line, so a .cmd next to it starts it: the real program must never be reached instead."""
+    path = Path(path)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+    if WINDOWS:
+        runner = sys.executable if "python" in text.splitlines()[0] else bash()
+        path.with_name(path.name + ".cmd").write_text(f'@"{runner}" "{path}" %*\n')
+
+
+def link_tools(folder, *tools):
+    """A PATH with only these tools. Windows cannot link a program away from its DLLs, so there the folder of Git is added."""
+    if WINDOWS:
+        return os.pathsep.join((str(folder), str(Path(bash()).parent.parent / "cmd")))
+    for tool in tools:
+        (folder / tool).unlink(missing_ok=True)
+        (folder / tool).symlink_to(shutil.which(tool))
+    return str(folder)
 
 
 class WS:
@@ -69,6 +103,7 @@ class WS:
         self.env = {
             **{k: v for k, v in os.environ.items() if not k.startswith(("MS_", "GIT_"))},
             "HOME": str(self.home),
+            "USERPROFILE": str(self.home),  # what Path.home() reads on Windows
             "MS_CACHE_DIR": str(self.cache),
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
@@ -254,7 +289,7 @@ class TestBatch(Base):
         d = self.ws.batch("b1", "lib")
         self.assertOk(self.ws.ms("env", "b1", "--trust"))
         data = json.loads((self.ws.home / ".claude.json").read_text())
-        self.assertTrue(data["projects"][str(d / "lib")]["hasTrustDialogAccepted"])
+        self.assertTrue(data["projects"][(d / "lib").as_posix()]["hasTrustDialogAccepted"])
 
     def test_tasks_mode_per_repo(self):
         self.ws.set_toml(DEFAULT_TOML.replace('[repos.app]\nbase = "next"', '[repos.app]\nbase = "next"\ntasks = "github"'))
@@ -640,6 +675,25 @@ class TestGuard(Base):
                 self.assertEqual(r.returncode, 2, cmd)
                 self.assertIn("Blocked", r.stderr)
         self.assertEqual(self.ws.log_lines("--action", "guard").count("blocked"), 8)
+
+    def test_powershell_commands_are_checked_too(self):
+        d = self.ws.batch("b1")
+        for cmd in ("git push origin next", "cd lib; git `\n push --force", "gh pr merge 3", "& git push"):
+            with self.subTest(cmd=cmd):
+                r = self.ws.ms("guard", input=json.dumps({"tool_name": "PowerShell", "tool_input": {"command": cmd}, "cwd": str(d / "lib")}))
+                self.assertEqual(r.returncode, 2, cmd)
+        ok = self.ws.ms("guard", input=json.dumps({"tool_name": "PowerShell", "tool_input": {"command": "git status"}, "cwd": str(d / "lib")}))
+        self.assertEqual((ok.returncode, ok.stdout), (0, ""))
+
+    @unittest.skipUnless(WINDOWS, "Windows program names")
+    def test_windows_program_names_and_folder_case_do_not_hide_a_push(self):
+        d = self.ws.batch("b1")
+        for tool, cmd in (("Bash", '"C:/Program Files/Git/cmd/git.exe" push origin next'), ("Bash", "GIT.EXE push --force"), ("Bash", "gh.exe pr create"),
+                          ("PowerShell", '& "C:\\Program Files\\Git\\cmd\\git.exe" push origin next')):
+            for cwd in (str(d / "lib"), str(d / "lib").upper()):
+                with self.subTest(cmd=cmd, cwd=cwd):
+                    r = self.ws.ms("guard", input=json.dumps({"tool_name": tool, "tool_input": {"command": cmd}, "cwd": cwd}))
+                    self.assertEqual(r.returncode, 2, cmd)
 
     def asked(self, r):
         out = json.loads(r.stdout)["hookSpecificOutput"]
@@ -1173,8 +1227,7 @@ class TestClaudeMd(Base):
         self.assertNotIn("codebase-memory", text)
         self.assertNotIn("IDE tools", text)
         binary = Path(bare) / "codebase-memory-mcp"
-        binary.write_text("#!/bin/sh\n")
-        binary.chmod(0o755)
+        stub(binary, "#!/bin/sh\n")
         text = self.ws.ms_py("claude-md", "--print", env={"PATH": bare}).stdout
         self.assertIn("1. codebase-memory graph tools", text)
         self.assertIn("2. Grep/Glob/Read", text)
@@ -1644,7 +1697,7 @@ class TestInsights(Base):
 
     def test_flaky_candidate_same_code_fails_then_passes(self):
         flag = self.ws.tmp / "flag"
-        self.ws.set_toml(DEFAULT_TOML.replace('unit = "echo unit-lib"', f'unit = "test -f {flag} || (touch {flag}; exit 1)"'))
+        self.ws.set_toml(DEFAULT_TOML.replace('unit = "echo unit-lib"', f'unit = "test -f {flag.as_posix()} || (touch {flag.as_posix()}; exit 1)"'))
         wt = self.ws.batch("b1") / "lib"
         self.assertNotEqual(self.ws.ms("test", "t0", cwd=wt).returncode, 0)
         self.assertEqual(self.ws.ms("test", "t0", cwd=wt).returncode, 0)
@@ -1867,8 +1920,7 @@ class TestSetupHooks(Base):
         d = self.ws.tmp / "cfg" / "plugins" / "cache" / "mk" / "dynamia" / version
         (d / "bin").mkdir(parents=True)
         for n in ("ms-workspace", "ms-statusline"):
-            (d / "bin" / n).write_text(f'#!/bin/sh\necho "{banner} {n} $*"\n')
-            (d / "bin" / n).chmod(0o755)
+            stub(d / "bin" / n, f'#!/bin/sh\necho "{banner} {n} $*"\n')
         (d / "CLAUDE.md").write_text("# Fake instructions\n")
         return d
 
@@ -1883,7 +1935,7 @@ class TestSetupHooks(Base):
         self.assertFalse((self.bin / "ms-workspace").is_symlink())
         self.assertEqual(self.load()["statusLine"]["command"], f'"{self.bin / "ms-statusline"}"', "the status line does not hold the version")
         run_env = {**os.environ, "CLAUDE_CONFIG_DIR": str(self.ws.tmp / "cfg")}
-        out = lambda: subprocess.run([str(self.bin / "ms-workspace"), "hi"], capture_output=True, text=True, env=run_env)
+        out = lambda: subprocess.run([*SH, str(self.bin / "ms-workspace"), "hi"], capture_output=True, text=True, env=run_env)
         self.assertEqual(out().stdout.strip(), "v09 ms-workspace hi")
         self.fake_plugin("0.10.0", "v10")   # an update: newest wins, compared as numbers
         self.assertEqual(out().stdout.strip(), "v10 ms-workspace hi")
@@ -1900,7 +1952,7 @@ class TestSetupHooks(Base):
         self.env = {**self.env, "BIN_DIR": str(self.bin)}
         self.assertIn("updated", self.setup("--global", "--plugin-root", str(d)).stdout)
         self.assertFalse((self.bin / "ms-workspace").is_symlink())
-        r = subprocess.run([str(self.bin / "ms-workspace")], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": str(self.ws.tmp / "nowhere")})
+        r = subprocess.run([*SH, str(self.bin / "ms-workspace")], capture_output=True, text=True, env={**os.environ, "CLAUDE_CONFIG_DIR": str(self.ws.tmp / "nowhere")})
         self.assertEqual(r.returncode, 127)
         self.assertIn("plugin not found", r.stderr)
 
@@ -1933,7 +1985,7 @@ class TestSetupHooks(Base):
         self.assertIn("Already up to date", r.stdout)
         self.assertEqual(self.settings.read_text(), before)
         for event, groups in self.load()["hooks"].items():
-            per_event = [h["command"] for g in groups for h in g["hooks"]]
+            per_event = [(g.get("matcher"), h["command"]) for g in groups for h in g["hooks"]]
             self.assertEqual(len(per_event), len(set(per_event)), event)
 
     def test_existing_settings_are_preserved_and_backed_up(self):
@@ -2010,7 +2062,7 @@ class TestPackaging(unittest.TestCase):
     """Skills and agents are plain files that Claude Code parses as YAML frontmatter; a stray ': ' breaks them."""
 
     def frontmatter(self, path):
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("---\n"), f"{path}: missing frontmatter")
         head = text[4:].split("\n---\n", 1)[0]
         fields = {}
@@ -2098,19 +2150,19 @@ class TestPackaging(unittest.TestCase):
             env = {**os.environ, "CLAUDE_HOME": f"{tmp}/c", "BIN_DIR": f"{tmp}/b"}
             (Path(tmp) / "c" / "skills").mkdir(parents=True)
             (Path(tmp) / "c" / "skills" / "ms-ship").symlink_to(REPO / "skills" / "ms-ship")  # dangling, from an older install
-            first = run([str(REPO / "install.sh")], env=env)
+            first = run([*SH, str(REPO / "install.sh")], env=env)
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertTrue((Path(tmp) / "b" / "ms-workspace").is_symlink())
             self.assertFalse((Path(tmp) / "c" / "skills" / "ms-ship").is_symlink(), "old skill links are dropped")
             self.assertFalse((Path(tmp) / "c" / "skills" / "ship").exists(), "the plugin provides skills")
-            legacy = run([str(REPO / "install.sh"), "--legacy"], env=env)
+            legacy = run([*SH, str(REPO / "install.sh"), "--legacy"], env=env)
             self.assertEqual(legacy.returncode, 0, legacy.stderr)
             self.assertTrue((Path(tmp) / "c" / "skills" / "ship").is_symlink())
             self.assertTrue((Path(tmp) / "c" / "agents" / "boss.md").is_symlink())
             self.assertTrue((Path(tmp) / "c" / "CLAUDE.md").is_symlink())
-            second = run([str(REPO / "install.sh")], env=env)
+            second = run([*SH, str(REPO / "install.sh")], env=env)
             self.assertNotIn("backup", second.stdout)
-            dry = run([str(REPO / "install.sh"), "--uninstall"], env=env)
+            dry = run([*SH, str(REPO / "install.sh"), "--uninstall"], env=env)
             self.assertFalse((Path(tmp) / "b" / "ms-workspace").exists())
             self.assertEqual(dry.returncode, 0)
 
@@ -2235,7 +2287,7 @@ class TestTrustWrite(Base):
         data = json.loads(real.read_text())
         self.assertEqual(data["theme"], "dark")
         self.assertTrue(data["projects"]["/old"]["hasTrustDialogAccepted"])
-        self.assertTrue(data["projects"][str(d / "lib")]["hasTrustDialogAccepted"])
+        self.assertTrue(data["projects"][(d / "lib").as_posix()]["hasTrustDialogAccepted"])
         self.assertEqual(list(self.ws.tmp.glob("*.tmp")), [])
 
 
@@ -2245,15 +2297,11 @@ class TestPrMode(Base):
     def fake_path(self, with_gh):
         bin_dir = self.ws.tmp / "fakebin"
         bin_dir.mkdir(exist_ok=True)
-        for tool in ("git", "python3", "bash"):
-            real = subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip()
-            (bin_dir / tool).unlink(missing_ok=True)
-            (bin_dir / tool).symlink_to(real)
+        path = link_tools(bin_dir, "git", "python3", "bash")
         if with_gh:
             gh = bin_dir / "gh"
-            gh.write_text(f'#!/bin/sh\necho "$@" >> "{self.ws.tmp}/gh-calls"\n')
-            gh.chmod(0o755)
-        return str(bin_dir)
+            stub(gh, f'#!/bin/sh\necho "$@" >> "{self.ws.tmp.as_posix()}/gh-calls"\n')
+        return path
 
     def setUp(self):
         super().setUp()
@@ -2298,9 +2346,8 @@ class TestPrMode(Base):
 
     def gh_with_url(self):
         path = self.fake_path(True)
-        gh = Path(path) / "gh"
-        gh.write_text(f'#!/bin/sh\necho "$@" >> "{self.ws.tmp}/gh-calls"\necho "https://github.com/acme/lib/pull/42"\n')
-        gh.chmod(0o755)
+        gh = self.ws.tmp / "fakebin" / "gh"
+        stub(gh, f'#!/bin/sh\necho "$@" >> "{self.ws.tmp.as_posix()}/gh-calls"\necho "https://github.com/acme/lib/pull/42"\n')
         return path
 
     def test_the_pr_url_is_printed_logged_and_kept_in_the_ship_record(self):
@@ -2447,12 +2494,11 @@ class TestOpen(Base):
         self.calls = self.ws.tmp / "calls.txt"
         for name in ("code", "idea"):
             self.fake(name)
-        self.env = {"PATH": f"{self.bin}:{os.environ['PATH']}"}
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
 
     def fake(self, name):
         exe = self.bin / name
-        exe.write_text(f'#!/bin/sh\necho "{name} $@" >> {self.calls}\n')
-        exe.chmod(0o755)
+        stub(exe, f'#!/bin/sh\necho "{name} $@" >> "{self.calls.as_posix()}"\n')
 
     def opened(self):
         return self.calls.read_text().splitlines() if self.calls.exists() else []
@@ -2483,7 +2529,7 @@ class TestOpen(Base):
         self.assertOk(self.ws.ms("open", "b2", "--ide", "code", env=self.env))
         ide = self.ws.root / ".ms-workspace" / "ide"
         paths = {n: [x["path"] for x in json.loads((ide / f"{n}.code-workspace").read_text())["folders"]] for n in ("b1", "b2")}
-        self.assertTrue(all("/b1/" in p for p in paths["b1"]) and all("/b2/" in p for p in paths["b2"]))
+        self.assertTrue(all("b1" in Path(p).parts for p in paths["b1"]) and all("b2" in Path(p).parts for p in paths["b2"]))
 
     def test_agent_worktrees_and_repo_filter(self):
         b = self.ws.batch("b1")
@@ -2517,16 +2563,15 @@ class TestOpen(Base):
 
     def test_default_ide_comes_from_config_then_from_what_is_installed(self):
         self.ws.batch("b1")
-        self.assertIn("code ", self.ws.ms("open", "b1", "--dry-run", env=self.env).stdout)
+        self.assertRegex(self.ws.ms("open", "b1", "--dry-run", env=self.env).stdout, r"(?i)code(\.cmd')? ")
         self.ws.set_toml(DEFAULT_TOML + '[ide]\ndefault = "idea"\n')
-        self.assertIn("idea ", self.ws.ms("open", "b1", "--dry-run", env=self.env).stdout)
+        self.assertRegex(self.ws.ms("open", "b1", "--dry-run", env=self.env).stdout, r"(?i)idea(\.cmd')? ")
 
     def test_configured_executable_wins_and_may_carry_arguments(self):
         self.ws.batch("b1")
         custom = self.bin / "my-code"
-        custom.write_text(f'#!/bin/sh\necho "custom $@" >> {self.calls}\n')
-        custom.chmod(0o755)
-        self.ws.set_toml(DEFAULT_TOML + f'[ide]\ncode = "{custom} --reuse-window"\n')
+        stub(custom, f'#!/bin/sh\necho "custom $@" >> "{self.calls.as_posix()}"\n')
+        self.ws.set_toml(DEFAULT_TOML + f'[ide]\ncode = "{custom.as_posix()} --reuse-window"\n')
         self.assertOk(self.ws.ms("open", "b1", "--ide", "code", env=self.env))
         self.assertTrue(self.opened()[0].startswith("custom --reuse-window "))
 
@@ -2558,7 +2603,7 @@ class TestRepoEnv(Base):
         env = {env}
         setup = "echo setup=$GREETING > setup.out"
         [repos.lib.test]
-        unit = "echo got=$GREETING:$URL > {self.ws.tmp}/env.out"
+        unit = "echo got=$GREETING:$URL > {self.ws.tmp.as_posix()}/env.out"
         [repos.app]
         base = "next"
         [repos.app.test]
@@ -3378,9 +3423,9 @@ class TestMock(MockBase):
         self.assertIn("no mock servers", self.ws.ms("mock", "status").stdout)
         with self.assertRaises(ProcessLookupError):
             for _ in range(30):
-                os.kill(pid, 0)
+                if not pid_alive(pid):
+                    raise ProcessLookupError
                 time.sleep(0.1)
-            os.kill(pid, 0)
 
     def test_templates_keep_types_and_use_request_data(self):
         url = self.start()
@@ -3471,7 +3516,7 @@ class TestMock(MockBase):
         self.assertEqual(call(url2 + "/v1/methods")[0], 404)
         new_pid = json.loads((self.ws.root / ".ms-workspace" / "mock" / "pay" / "server.json").read_text())["pid"]
         self.assertNotEqual(pid, new_pid)
-        os.kill(new_pid, signal.SIGKILL)
+        os.kill(new_pid, force_kill_signal())
         time.sleep(0.3)
         self.assertIn("DEAD", self.ws.ms("mock", "status").stdout)
         self.assertEqual(call(self.start() + "/new")[1], "fresh", "a dead mock can simply be started again")
@@ -3575,14 +3620,13 @@ class DockerBase(Base):
         self.bin = self.ws.tmp / "dockerbin"
         self.bin.mkdir()
         exe = self.bin / "docker"
-        exe.write_text(FAKE_DOCKER.replace("__PY__", sys.executable))
-        exe.chmod(0o755)
+        stub(exe, FAKE_DOCKER.replace("__PY__", sys.executable))
         self.data_file = self.ws.tmp / "docker.json"
         self.data = {"ps": [], "logs": {}, "stats": [], "df": [], "inspect": {}}
 
     def d(self, *args, **extra):
         self.data_file.write_text(json.dumps(self.data))
-        env = {"PATH": f"{self.bin}:{os.environ['PATH']}", "FAKE_DOCKER": str(self.data_file), **extra}
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_DOCKER": str(self.data_file), **extra}
         return self.ws.ms("docker", *args, env=env)
 
     def calls(self):
@@ -3740,7 +3784,7 @@ class TestSys(Base):
         self.assertIn("up 3d 2h", out)
         self.assertIn("(Test CPU @ 3.00GHz)", out)
         self.assertIn("Memory: 16.0G total, 8.0G available (50%) | swap 4.0G (0% used)", out)
-        self.assertIn("Disk: / ", out)
+        self.assertIn(f"Disk: {Path.home().anchor if WINDOWS else '/'} ", out)
         self.assertIn("Network: ", out)
         self.assertNotIn("Hint:", out.split("Memory:")[1].split("Disk:")[0])
 
@@ -3764,8 +3808,7 @@ class TestSys(Base):
         for name, text in (("mvn", "\x1b[1mApache Maven 3.9.12\x1b[m\nMaven home: /x"), ("gradle", "\n------------------------------------------------------------\nGradle 8.5\n------"),
                            ("git", "git version 2.53.0")):
             f = bin_dir / name
-            f.write_text(f"#!/bin/sh\nprintf '%s\\n' '{text}'\n".replace("\\x1b", "\x1b"))
-            f.chmod(0o755)
+            stub(f, f"#!/bin/sh\nprintf '%s\\n' '{text}'\n".replace("\\x1b", "\x1b"))
         out = self.ws.ms_py("sys", "--tools", env={**self.env, "PATH": str(bin_dir)}).stdout
         self.assertIn("mvn Apache Maven 3.9.12", out)
         self.assertNotIn("\x1b", out)
@@ -3785,8 +3828,8 @@ class TestProcesses(Base):
 
     SLEEP = "import time; print('up', flush=True); time.sleep(300)"
 
-    def sleeper(self, cwd=None):
-        p = self.spawn(self.SLEEP, cwd=cwd)
+    def sleeper(self, cwd=None, protected=False):
+        p = self.spawn(self.SLEEP + ("  # C:\\\\x\\\\claude.exe x" if protected else ""), cwd=cwd)
         self.assertEqual(p.stdout.readline().strip(), "up")
         return p
 
@@ -3836,7 +3879,10 @@ class TestProcesses(Base):
         self.assertIn("ps.kill", self.ws.log_lines("--action", "ps.kill"))
 
     def test_kill_refuses_dangerous_targets(self):
-        p = self.spawn("import time,os; os.execvp('bash', ['bash','-c','exec -a tmux sleep 300'])")
+        if WINDOWS:   # the name is taken from the command line, as on Linux
+            p = self.sleeper(protected=True)
+        else:
+            p = self.spawn("import time,os; os.execvp('bash', ['bash','-c','exec -a tmux sleep 300'])")
         time.sleep(0.5)
         out = lambda *a: self.ws.ms("ps", "kill", *a, "--yes")
         for pid, why in ((1, "this session or one of its parents"), (os.getpid(), "this session or one of its parents"), (p.pid, "protected process"),
@@ -3845,6 +3891,9 @@ class TestProcesses(Base):
             self.assertEqual(r.returncode, 1, pid)
             self.assertIn(why, r.stdout, pid)
         self.assertIsNone(p.poll(), "the protected process survived")
+        if WINDOWS:
+            self.assertIn("belongs to (other)", out("4").stdout)
+            return
         foreign = subprocess.run(["ps", "-axo", "pid=,user="], capture_output=True, text=True).stdout.split("\n")
         other = next((int(l.split()[0]) for l in foreign if l.strip() and l.split()[1] not in (os.environ.get("USER"), "root")), None)
         if other:
@@ -3895,8 +3944,12 @@ class TestProcesses(Base):
         d = self.ws.batch("b1", "lib")
         p = self.sleeper(cwd=d / "lib")
         r = self.ws.ms("clean", "b1", "--force")
-        self.assertOk(r)
         self.assertIn(f"{p.pid}", r.stderr)
+        if WINDOWS:   # a folder in use cannot be deleted there: nothing is touched
+            self.assertEqual(r.returncode, 1)
+            self.assertTrue((d / "lib" / "a.txt").exists())
+        else:
+            self.assertOk(r)
 
 
 def shutil_which(name):
@@ -4180,8 +4233,8 @@ class TestJunitInTestRuns(Base):
         script = self.ws.tmp / "fail.sh"
         report = self.ws.tmp / "TEST-com.acme.PayTest.xml"
         report.write_text(SUREFIRE)
-        script.write_text(f"mkdir -p target/surefire-reports && cp {report} target/surefire-reports/ && echo noisy build line && {extra_cmd} exit 1\n")
-        cfg = DEFAULT_TOML.replace('unit = "echo unit-lib"', f'unit = "sh {script}"' + (f'\nreports = {json.dumps(reports)}' if reports else ""))
+        script.write_text(f"mkdir -p target/surefire-reports && cp {report.as_posix()} target/surefire-reports/ && echo noisy build line && {extra_cmd} exit 1\n")
+        cfg = DEFAULT_TOML.replace('unit = "echo unit-lib"', f'unit = "sh {script.as_posix()}"' + (f'\nreports = {json.dumps(reports)}' if reports else ""))
         self.ws.set_toml(cfg)
         return self.ws.batch("b1") / "lib"
 
@@ -4221,8 +4274,8 @@ class TestJunitInTestRuns(Base):
         script = self.ws.tmp / "custom.sh"
         report = self.ws.tmp / "r.xml"
         report.write_text(SUREFIRE)
-        script.write_text(f"mkdir -p out && cp {report} out/results.xml && exit 1\n")
-        self.ws.set_toml(DEFAULT_TOML.replace('unit = "echo unit-lib"', f'unit = "sh {script}"\nreports = ["out/*.xml"]'))
+        script.write_text(f"mkdir -p out && cp {report.as_posix()} out/results.xml && exit 1\n")
+        self.ws.set_toml(DEFAULT_TOML.replace('unit = "echo unit-lib"', f'unit = "sh {script.as_posix()}"\nreports = ["out/*.xml"]'))
         r = self.ws.ms("test", "t0", cwd=self.ws.batch("b1") / "lib")
         self.assertIn("5 tests: 2 failed", r.stderr)
 
@@ -4773,7 +4826,7 @@ class TestNotify(Base):
 
     def test_command_kind_runs_locally_with_the_message_in_the_environment(self):
         out = self.ws.tmp / "got.txt"
-        self.ws.set_toml(DEFAULT_TOML + f'\n[notify]\ncommand = "echo \\"$MS_NOTIFY_TITLE|$MS_NOTIFY_MESSAGE|$MS_NOTIFY_PRIORITY\\" > {out}"\n')
+        self.ws.set_toml(DEFAULT_TOML + f'\n[notify]\ncommand = "echo \\"$MS_NOTIFY_TITLE|$MS_NOTIFY_MESSAGE|$MS_NOTIFY_PRIORITY\\" > {out.as_posix()}"\n')
         self.assertOk(self.ws.ms("notify", "local one", "--priority", "low"))
         self.assertEqual(out.read_text().strip(), "t: Notification|local one|low")
         self.ws.set_toml(DEFAULT_TOML + '\n[notify]\ncommand = "exit 3"\n')
@@ -4903,15 +4956,11 @@ class TestPromote(Base):
     def env(self, with_gh=True):
         bin_dir = self.ws.tmp / "fakebin"
         bin_dir.mkdir(exist_ok=True)
-        for tool in ("git", "python3", "bash"):
-            link = bin_dir / tool
-            link.unlink(missing_ok=True)
-            link.symlink_to(subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip())
+        path = link_tools(bin_dir, "git", "python3", "bash")
         if with_gh:
             gh = bin_dir / "gh"
-            gh.write_text(f'#!/bin/sh\necho "$@" >> "{self.ws.tmp}/gh-calls"\n')
-            gh.chmod(0o755)
-        return {"PATH": str(bin_dir)}
+            stub(gh, f'#!/bin/sh\necho "$@" >> "{self.ws.tmp.as_posix()}/gh-calls"\n')
+        return {"PATH": path}
 
     def remote(self, branch):
         return self.ws.git(self.ws.tmp / "remote-lib.git", "rev-parse", branch)
@@ -4931,6 +4980,8 @@ class TestPromote(Base):
         self.assertOk(r)
         call = (self.ws.tmp / "gh-calls").read_text()
         self.assertIn("pr create --base main --head next --title Promote next to main", call)
+        if WINDOWS:   # the fake gh is a .cmd, and those receive only the first line of an argument (the real gh.exe gets them all)
+            return
         self.assertIn("## Features (1)", call)
         self.assertIn("by 1 author(s)", call)
         self.assertIn("Most touched:", call)
@@ -5057,24 +5108,21 @@ class TestMerge(Base):
         self.ws.commit(d / "lib", "feature", {"f.txt": "1"})
         self.bin = self.ws.tmp / "mergebin"
         self.bin.mkdir()
-        for tool in ("git", "python3", "bash", "cat", "basename"):
-            real = subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip()
-            (self.bin / tool).symlink_to(real)
+        self.path = link_tools(self.bin, "git", "python3", "bash", "cat", "basename")
         self.state = self.ws.tmp / "gh-state"
         self.checks = self.ws.tmp / "gh-checks"
         self.state.write_text("OPEN")
         self.checks.write_text('[{"name": "t", "bucket": "pass"}]')
         gh = self.bin / "gh"
-        gh.write_text(f"""#!/bin/sh
-echo "$@" >> "{self.ws.tmp}/gh-calls"
+        stub(gh, f"""#!/bin/sh
+echo "$@" >> "{self.ws.tmp.as_posix()}/gh-calls"
 case "$1 $2" in
-  "pr list") printf '[{{"number": 7, "url": "https://github.com/acme/lib/pull/7", "state": "%s", "mergeable": "MERGEABLE", "headRefOid": "abc123"}}]' "$(cat {self.state})" ;;
-  "pr checks") cat {self.checks} ;;
-  "pr merge") git push origin feat/b1:next >/dev/null 2>&1; echo MERGED > {self.state} ;;
+  "pr list") printf '[{{"number": 7, "url": "https://github.com/acme/lib/pull/7", "state": "%s", "mergeable": "MERGEABLE", "headRefOid": "abc123"}}]' "$(cat {self.state.as_posix()})" ;;
+  "pr checks") cat {self.checks.as_posix()} ;;
+  "pr merge") git push origin feat/b1:next >/dev/null 2>&1; echo MERGED > {self.state.as_posix()} ;;
 esac
 """)
-        gh.chmod(0o755)
-        self.env = {"PATH": str(self.bin)}
+        self.env = {"PATH": self.path}
 
     def calls(self):
         f = self.ws.tmp / "gh-calls"
@@ -5112,14 +5160,14 @@ esac
         gh = self.bin / "gh"
         original = gh.read_text()
         # gh fails (auth/network): no JSON, an error on stderr
-        gh.write_text(original.replace('"pr checks") cat ' + str(self.checks) + ' ;;', '"pr checks") echo "HTTP 401: bad credentials" >&2; exit 1 ;;'))
+        gh.write_text(original.replace('"pr checks") cat ' + self.checks.as_posix() + ' ;;', '"pr checks") echo "HTTP 401: bad credentials" >&2; exit 1 ;;'))
         r = self.ws.ms("merge", "b1", "--yes", env=self.env)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("gh pr checks failed", r.stderr)
         self.assertIn("HTTP 401", r.stderr)
         self.assertNotIn("pr merge", self.calls())
         # the PR has no checks at all (or CI has not started): refuse unless told it is fine
-        gh.write_text(original.replace('"pr checks") cat ' + str(self.checks) + ' ;;', '"pr checks") echo "no checks reported on the feat/b1 branch" >&2; exit 1 ;;'))
+        gh.write_text(original.replace('"pr checks") cat ' + self.checks.as_posix() + ' ;;', '"pr checks") echo "no checks reported on the feat/b1 branch" >&2; exit 1 ;;'))
         r = self.ws.ms("merge", "b1", "--yes", "--wait", "0", env=self.env)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no checks were reported", r.stderr)
@@ -5133,7 +5181,7 @@ esac
         for repo in ("lib", "app"):
             self.ws.commit(d / repo, "change", {f"{repo}.txt": "1"})
         gh = self.bin / "gh"
-        gh.write_text(f"""#!/bin/sh
+        stub(gh, f"""#!/bin/sh
 echo "$(basename "$PWD") $@" >> "{self.ws.tmp}/gh-calls"
 n=7; [ "$(basename "$PWD")" = app ] && n=8
 case "$1 $2" in
@@ -5152,7 +5200,7 @@ esac
         self.assertOk(r)
         self.assertIn("was already merged", r.stdout)
         self.assertNotIn("pr merge", self.calls())
-        (self.bin / "gh").write_text('#!/bin/sh\n[ "$1 $2" = "pr list" ] && echo "[]"\n')
+        stub(self.bin / "gh", '#!/bin/sh\n[ "$1 $2" = "pr list" ] && echo "[]"\n')
         r = self.ws.ms("merge", "b1", env=self.env)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no pull request", r.stdout + r.stderr)
@@ -5211,7 +5259,7 @@ class TestThanosWithoutWorkspace(unittest.TestCase):
         (self.bin / "claude").write_text("#!/bin/sh\nexit 0\n")
         for f in ("tmux", "claude"):
             (self.bin / f).chmod(0o755)
-        self.env = {"PATH": f"{self.bin}:{os.environ['PATH']}", "FAKE_TMUX_DIR": str(self.state)}
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_TMUX_DIR": str(self.state)}
 
     def ms(self, *args, cwd=None):
         return self.ws.ms(*args, cwd=cwd or self.repo, env=self.env)
@@ -5239,6 +5287,7 @@ class TestThanosWithoutWorkspace(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("already registered", r.stdout + r.stderr)
 
+    @unittest.skipIf(WINDOWS, "tmux does not exist on Windows")
     def test_start_status_and_launch_work_from_the_home_folder(self):
         self.assertEqual(self.ms("thanos", "new", "demo").returncode, 0)
         wt = self.base / "working-trees" / "thanos-demo" / "lib"
@@ -5259,6 +5308,7 @@ class TestThanosWithoutWorkspace(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
 
 
+@unittest.skipIf(WINDOWS, "tmux does not exist on Windows")
 class TestTmuxAndLaunch(Base):
     def setUp(self):
         super().setUp()
@@ -5270,7 +5320,7 @@ class TestTmuxAndLaunch(Base):
         (self.bin / "claude").write_text("#!/bin/sh\nexit 0\n")
         for f in ("tmux", "claude"):
             (self.bin / f).chmod(0o755)
-        self.env = {"PATH": f"{self.bin}:{os.environ['PATH']}", "FAKE_TMUX_DIR": str(self.state)}
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_TMUX_DIR": str(self.state)}
 
     def ms(self, *args):
         return self.ws.ms(*args, env=self.env)
@@ -5453,6 +5503,7 @@ class TestThanos(Base):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.decision(self.bash(cmd, d / "lib")), "none", "left to the normal permissions: " + cmd)
 
+    @unittest.skipIf(WINDOWS, "needs /proc: without it the normal permissions decide")
     def test_a_mission_may_stop_the_processes_it_started_and_only_those(self):
         d = self.start()
         mine = subprocess.Popen(["sleep", "60"], cwd=d / "lib")
@@ -5525,6 +5576,7 @@ class TestThanos(Base):
         self.assertOk(self.ws.ms("thanos", "task", "start", "x", cwd=lib))
         self.assertEqual(self.decision(self.bash("git push -u origin HEAD", lib)), "allow", "a task branch is the mission's too")
 
+    @unittest.skipIf(WINDOWS, "thanos run is refused on Windows")
     def test_thanos_run_owns_a_background_process_and_stops_it(self):
         d = self.start()
         lib = d / "lib"
@@ -5927,11 +5979,11 @@ class TestNonUtf8GitOutput(unittest.TestCase):
 class ConfigDirTest(unittest.TestCase):
     def test_setup_follows_claude_config_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
-            base = {**os.environ, "HOME": tmp, "BIN_DIR": f"{tmp}/b"}
+            base = {**os.environ, "HOME": tmp, "USERPROFILE": tmp, "BIN_DIR": f"{tmp}/b"}
             for env, want in (({}, ".claude"), ({"CLAUDE_CONFIG_DIR": f"{tmp}/acc"}, "acc"),
                               ({"CLAUDE_CONFIG_DIR": f"{tmp}/acc", "CLAUDE_HOME": f"{tmp}/over"}, "over")):
                 r = run([BIN, "setup-hooks", "--dry-run"], cwd=tmp, env={**base, **env})
-                self.assertIn(f"{tmp}/{want}/settings.json", r.stdout, r.stderr)
+                self.assertIn(f"{tmp}/{want}/settings.json".replace("\\", "/"), r.stdout.replace("\\", "/"), r.stderr)
 
 
 if __name__ == "__main__":
