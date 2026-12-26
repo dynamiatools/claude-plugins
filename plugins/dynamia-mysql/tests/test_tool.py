@@ -1,7 +1,7 @@
 import os
 import unittest
 
-from _env import Home, load
+from _env import WINDOWS, Home, assert_private, load
 
 tool = load("mysql-tool")
 
@@ -63,7 +63,9 @@ class ClientSecurityTest(unittest.TestCase):
         tool.run_sql(prof, "select 1")
         call = self.h.calls()[0]
         self.assertNotIn("s3cr3t-pw!", " ".join(call["args"]))
-        self.assertEqual(call["cnf"]["mode"], 0o600)
+        if not WINDOWS:
+            self.assertEqual(call["cnf"]["mode"], 0o600)
+        assert_private(self, tool, os.path.join(self.h.dir.name, "tmp"))
         self.assertIn("s3cr3t-pw!", call["cnf"]["text"])
         self.assertTrue(call["args"][0].startswith("--defaults-extra-file="))
         self.assertIn("--init-command=SET SESSION TRANSACTION READ ONLY", call["args"])
@@ -93,7 +95,7 @@ class ClientSecurityTest(unittest.TestCase):
 
     def test_loose_secrets_file_is_refused(self):
         self.h.close()
-        self.h = Home(mode=0o644)
+        self.h = Home(shared=True)
         with self.assertRaises(tool.Fail):
             tool.load_secrets()
 
@@ -109,7 +111,7 @@ class ClientSecurityTest(unittest.TestCase):
             tool.store_secret("NEW_PW", "other")
         self.assertEqual(tool.main(["secret-gen", "GEN_PW"]), 0)
         self.assertGreaterEqual(len(tool.load_secrets()["GEN_PW"]), 16)
-        self.assertEqual(oct(os.stat(tool.secrets_path()).st_mode & 0o777), "0o600")
+        assert_private(self, tool, tool.secrets_path())
 
     def test_redact_scrubs_sql_passwords(self):
         t = tool.redact("CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD='hunter2', X=1; ... IDENTIFIED BY 'abc'")

@@ -5,11 +5,10 @@ import sys
 import tempfile
 import unittest
 
-from _env import HERE, Home, load
+from _env import FAKE, HERE, Home, load
 
 tool = load("mysql-tool")
 GUARD = os.path.join(HERE, "..", "bin", "mysql-guard")
-FAKE = os.path.join(HERE, "fake_client.py")
 
 
 def add_profiles(home, text):
@@ -18,7 +17,7 @@ def add_profiles(home, text):
 
 
 def profile(name, host):
-    return '[profiles.%s]\nhost="%s"\nuser="dba"\nsecret="PROD_PW"\nclient="%s"\n' % (name, host, FAKE)
+    return '[profiles.%s]\nhost="%s"\nuser="dba"\nsecret="PROD_PW"\nclient=\'%s\'\n' % (name, host, FAKE)
 
 
 class ExecUpdateTool(unittest.TestCase):

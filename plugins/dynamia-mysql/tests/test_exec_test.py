@@ -5,11 +5,10 @@ import sys
 import tempfile
 import unittest
 
-from _env import HERE, Home, load
+from _env import FAKE, HERE, Home, assert_private, load
 
 tool = load("mysql-tool")
 GUARD = os.path.join(HERE, "..", "bin", "mysql-guard")
-FAKE = os.path.join(HERE, "fake_client.py")
 
 
 def add_profiles(home, text):
@@ -18,7 +17,7 @@ def add_profiles(home, text):
 
 
 def profile(name, extra):
-    return '[profiles.%s]\nhost="127.0.0.1"\nuser="dba"\nsecret="PROD_PW"\nclient="%s"\n%s\n' % (name, FAKE, extra)
+    return '[profiles.%s]\nhost="127.0.0.1"\nuser="dba"\nsecret="PROD_PW"\nclient=\'%s\'\n%s\n' % (name, FAKE, extra)
 
 
 class ExecTestTool(unittest.TestCase):
@@ -41,7 +40,7 @@ class ExecTestTool(unittest.TestCase):
         self.assertEqual(len(calls), 8)
         self.assertNotIn("--init-command=SET SESSION TRANSACTION READ ONLY", calls[0]["args"])
         trail = os.path.join(self.h.dir.name, "exec-test.log")
-        self.assertEqual(oct(os.stat(trail).st_mode & 0o777), "0o600")
+        assert_private(self, tool, trail)
         with open(trail) as fh:
             self.assertIn("dev\tDROP DATABASE IF EXISTS shop_test", fh.read())
 

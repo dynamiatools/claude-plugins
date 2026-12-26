@@ -6,7 +6,7 @@ import stat
 import tempfile
 import unittest
 
-from _env import Home, load
+from _env import FAKE, Home, assert_private, load
 
 tool = load("mysql-tool")
 
@@ -54,8 +54,7 @@ class ConnectionsTest(unittest.TestCase):
         self.h.close()
 
     def add(self, *extra, name="shop"):
-        fake = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_client.py")
-        return run("conn-add", name, "--host", "db.example.com", "--user", "ro", "--secret", "PROD_PW", "--client", fake, *extra)
+        return run("conn-add", name, "--host", "db.example.com", "--user", "ro", "--secret", "PROD_PW", "--client", FAKE, *extra)
 
     def test_auto_scope_is_the_workspace_found_by_walking_up(self):
         rc, out, _ = self.add("--db", "shop")
@@ -71,7 +70,7 @@ class ConnectionsTest(unittest.TestCase):
         os.chdir(self.cwd if not os.path.isdir(os.path.join(self.cwd, ".dynamia")) else tempfile.gettempdir())
         rc, _, _ = self.add("--scope", "user")
         self.assertEqual(rc, 0)
-        self.assertEqual(stat.S_IMODE(os.stat(self.user_file).st_mode), 0o600)
+        assert_private(self, tool, self.user_file)
         self.assertIn("shop", tool.load_profiles())
 
     def test_workspace_scope_without_a_workspace_is_an_error(self):
