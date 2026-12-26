@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Encrypt a dev secret</title>
+<meta name="claude:search" content="A one-field form that encrypts a development secret in the browser with a public key, for one use. The person types the value, taps Encrypt and copies the resulting text into their chat. White page with a cobalt title strip.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0a0d18);--ink:light-dark(#111,#f1f3fb);--zone:light-dark(#eef2ff,#161c33);--line:light-dark(#5b6480,#8b95b8);--strip:#1240e0;--bad:light-dark(#b3001b,#ff8a94)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}
+header{background:var(--strip);color:#fff;padding:28px max(5vw,16px)}
+h1{margin:0;font-size:32px;line-height:1.05;font-weight:600}
+header p{margin:10px 0 0;max-width:60ch}
+main{padding:24px max(5vw,16px) 40px;max-width:760px}
+label{display:block;font-weight:600;margin-bottom:6px;overflow-wrap:anywhere}
+input,textarea{width:100%;font:16px/1.4 ui-monospace,Consolas,monospace;color:inherit;background:var(--zone);border:1px solid var(--line);border-radius:6px;padding:12px}
+textarea{height:150px;resize:vertical;word-break:break-all}
+button{font:600 16px/1 inherit;font-family:inherit;min-height:48px;padding:0 22px;border:0;border-radius:6px;background:var(--strip);color:#fff;margin:14px 8px 0 0}
+button.plain{background:none;color:inherit;border:1px solid var(--line)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+#error{color:var(--bad);font-weight:600;min-height:24px;margin:12px 0 0}
+section{margin-top:20px}[hidden]{display:none}
+small{display:block;font-size:14px;margin-top:24px;max-width:66ch}
+</style>
+</head>
+<body>
+<header><h1 data-t="title">Encrypt a dev secret</h1><p data-t="intro">Your browser encrypts it here, for one computer and one use. This page does not send or keep it.</p></header>
+<main>
+<form id="form" autocomplete="off">
+<label for="secret">__NAME__</label>
+<input id="secret" type="password" maxlength="200" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+<button id="go" data-t="go">Encrypt</button><button id="show" class="plain" type="button" data-t="show">Show</button>
+<p id="error" role="alert"></p>
+</form>
+<section id="result" hidden>
+<label for="out" data-t="out">Paste this text in the chat</label>
+<textarea id="out" readonly></textarea>
+<button id="copy" type="button" data-t="copy">Copy</button>
+</section>
+<small data-t="note">Development secrets only: no bank, personal or production passwords. The text can be read only by the computer that asked for it, and it stops working once used or after 30 minutes.</small>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id), KEY = '__KEY__', ID = '__ID__', EXPIRES = +'__EXPIRES__';
+const es = {title:'Cifrar un secreto de desarrollo', intro:'Tu navegador lo cifra aquí mismo, para un solo PC y un solo uso. Esta página no lo envía ni lo guarda.', go:'Cifrar', show:'Mostrar', hide:'Ocultar', out:'Pega este texto en el chat', copy:'Copiar', copied:'Copiado',
+  note:'Solo secretos de desarrollo: nada de claves bancarias, personales ni de producción. Solo el PC que lo pidió puede leer el texto, que deja de servir al usarlo o a los 30 minutos.',
+  length:'Escribe entre 4 y 200 caracteres.', expired:'Esta página ya venció. Pide una nueva en el chat.', failed:'Este navegador no pudo cifrarlo. Prueba con otro.', manual:'Mantén pulsado el texto para copiarlo.'};
+const en = {show:'Show', hide:'Hide', copied:'Copied', length:'Enter 4 to 200 characters.', expired:'This page has expired. Ask for a new one in the chat.', failed:'This browser could not encrypt it. Try another one.', manual:'Press and hold the text to copy it.'};
+const spanish = navigator.language.startsWith('es'), t = spanish ? es : en;
+if (spanish) { document.documentElement.lang = 'es'; document.title = es.title; document.querySelectorAll('[data-t]').forEach(e => e.textContent = es[e.dataset.t]); }
+const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+$('show').onclick = () => { const hidden = $('secret').type === 'password'; $('secret').type = hidden ? 'text' : 'password'; $('show').textContent = hidden ? t.hide : t.show; };
+$('form').onsubmit = async e => {
+  e.preventDefault(); $('error').textContent = ''; $('result').hidden = true;
+  const value = $('secret').value, data = new TextEncoder().encode(value);
+  if (Date.now() > EXPIRES) return $('error').textContent = t.expired;
+  if ([...value].length < 4 || data.length > 318) return $('error').textContent = t.length;
+  try {
+    const key = await crypto.subtle.importKey('spki', bytes(KEY), {name:'RSA-OAEP', hash:'SHA-256'}, false, ['encrypt']);
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({name:'RSA-OAEP'}, key, data));
+    $('out').value = 'dsec1:' + ID + ':' + btoa(String.fromCharCode(...sealed)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    $('secret').value = ''; $('result').hidden = false; $('copy').focus();
+  } catch { $('error').textContent = t.failed; }
+};
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText($('out').value); $('copy').textContent = t.copied; } catch { $('out').select(); $('error').textContent = t.manual; } };
+}
+</script>
+</body>
+</html>

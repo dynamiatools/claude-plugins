@@ -104,6 +104,11 @@
       "name": "dynamia-wsl",
       "source": "./plugins/dynamia-wsl",
       "description": "Work between Windows and Linux on WSL 2: convert paths, open things in Windows, run Windows programs from Linux, fix line endings, debug networking, tune .wslconfig and share credentials."
+    },
+    {
+      "name": "dynamia-secrets",
+      "source": "./plugins/dynamia-secrets",
+      "description": "Development secrets Claude can use but never sees: store them from the terminal or, encrypted, from a phone, then pass them to a command or a local login form."
     }
   ]
 }
