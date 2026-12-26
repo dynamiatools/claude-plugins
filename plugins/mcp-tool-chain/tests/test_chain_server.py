@@ -61,7 +61,7 @@ class isolated_home:
         self.home, self.cwd = os.path.join(self.tmp.name, "home"), os.path.join(self.tmp.name, "proj")
         os.makedirs(self.home)
         os.makedirs(self.cwd)
-        self.patches = [mock.patch.dict(os.environ, {"HOME": self.home}), mock.patch("os.getcwd", return_value=self.cwd)]
+        self.patches = [mock.patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home}), mock.patch("os.getcwd", return_value=self.cwd)]
         for p in self.patches:
             p.start()
         return self.home, self.cwd
