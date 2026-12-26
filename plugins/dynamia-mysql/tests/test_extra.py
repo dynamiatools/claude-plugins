@@ -3,10 +3,10 @@ import os
 import tempfile
 import unittest
 
-from _env import Home, HERE, load
+from _env import Home, HERE, assert_private, fakebin, load
 
 tool = load("mysql-tool")
-FAKEBIN = os.path.join(HERE, "fakebin")
+FAKEBIN = fakebin()
 VER = {"VERSION\\(\\)": "v\tc\n8.4.3\tMySQL Community Server\n",
        "SUM\\(data_length": "b\n10000\n"}
 
@@ -216,7 +216,7 @@ class BackupTest(unittest.TestCase):
         self.assertIn("backup finished", msg)
         problems, man = tool.verify_backup(target)
         self.assertEqual(problems, [])
-        self.assertEqual(oct(os.stat(os.path.join(target, "backup-manifest.json")).st_mode & 0o777), "0o600")
+        assert_private(self, tool, os.path.join(target, "backup-manifest.json"))
         os.unlink(os.path.join(target, "xtrabackup_binlog_info"))
         self.assertTrue(any("binlog_info" in p for p in tool.verify_backup(target)[0]))
         self.assertEqual(os.listdir(os.path.join(self.h.dir.name, "tmp")), [])

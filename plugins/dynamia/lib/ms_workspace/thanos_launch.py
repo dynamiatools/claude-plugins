@@ -41,7 +41,7 @@ def _trust(directory: Path) -> None:
     try:
         real = cfg.resolve()
         data = json.loads(real.read_text())
-        proj = data.setdefault("projects", {}).setdefault(str(directory), {})
+        proj = data.setdefault("projects", {}).setdefault(directory.as_posix(), {})
         proj["hasTrustDialogAccepted"] = True
         fd, tmp = tempfile.mkstemp(dir=str(real.parent), prefix=".ms-", suffix=".tmp")
         with os.fdopen(fd, "w") as f:

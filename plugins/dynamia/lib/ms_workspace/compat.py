@@ -57,6 +57,54 @@ def pid_alive(pid):
     return True
 
 
+def program(name):
+    """The full path of a program, so `x.cmd` launchers start too (Windows only looks for `x.exe`); the bare name when it is not found."""
+    import shutil
+    return shutil.which(name) or name
+
+
+def bash():
+    """The bash that runs the commands of workspace.toml. On Windows a bare `bash` is usually System32's, which opens WSL: another
+    machine, without this environment or these paths. Git for Windows brings the right one."""
+    if not WINDOWS:
+        return "bash"
+    import shutil
+    found = []
+    if os.environ.get("CLAUDE_CODE_GIT_BASH_PATH"):
+        found.append(os.environ["CLAUDE_CODE_GIT_BASH_PATH"])
+    git = shutil.which("git")
+    if git:
+        folder = os.path.dirname(os.path.realpath(git))
+        for _ in range(4):   # <Git>/cmd, <Git>/bin or <Git>/mingw64/bin
+            found.append(os.path.join(folder, "bin", "bash.exe"))
+            folder = os.path.dirname(folder)
+    for base in ("ProgramFiles", "LOCALAPPDATA"):
+        if os.environ.get(base):
+            found.append(os.path.join(os.environ[base], *(["Programs"] if base == "LOCALAPPDATA" else []), "Git", "bin", "bash.exe"))
+    for f in found:
+        if os.path.isfile(f):
+            return f
+    from .core import die
+    die("Git Bash was not found: install Git for Windows, or set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe")
+
+
+def native_path(path):
+    """Windows: `/c/x`, as Git Bash writes it, is `C:/x`. Anything else is returned as it is."""
+    if WINDOWS and len(path) > 1 and path[0] == "/" and path[1].isalpha() and (len(path) == 2 or path[2] == "/"):
+        return path[1].upper() + ":" + (path[2:] or "/")
+    return path
+
+
+def is_within(path, folder):
+    """True when `path` is `folder` or below it. Windows paths compare without case and with either slash."""
+    a, b = os.path.normcase(str(path)), os.path.normcase(str(folder))
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def current_user():
+    return os.environ.get("USER") or os.environ.get("LOGNAME") or (os.environ.get("USERNAME") if WINDOWS else "") or ""
+
+
 def force_kill_signal():
     import signal
     return getattr(signal, "SIGKILL", signal.SIGTERM)

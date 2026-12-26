@@ -21,7 +21,7 @@ It has 25 skills, 9 helper agents, guard hooks, a standard-library Python tool (
 
 Then, in a **new** session, run `/dynamia:setup` once. A plugin cannot set your status line, permissions or `~/.claude/CLAUDE.md`, so this skill does it: it shows a preview, asks, makes a backup, adds the status line and permission rules, the global instructions (`~/.claude/DYNAMIA.md`) and puts `ms-workspace` in `~/.local/bin`. `ms-workspace doctor` checks the result; `/dynamia:setup --remove` undoes it. Updates need no new setup (`/plugin update dynamia`).
 
-**Windows.** `ms-workspace` and the hooks run on native Windows with Python 3.11+ on `PATH` (Git for Windows provides the `bash` the workspace commands use). Not available there: `thanos run/launch`, `tmux`, `ps` and process listings, which need WSL.
+**Windows.** `ms-workspace` and the hooks run on native Windows with Python 3.11+ on `PATH` as `python3` and Git for Windows, whose Git Bash runs the workspace commands (never the `bash` of WSL; `CLAUDE_CODE_GIT_BASH_PATH` points to another one). Differences: `clean --force` refuses while a process works inside the batch, because Windows cannot delete a folder in use, and a mission's `kill` goes through the normal permissions. Not available there: `thanos run/launch` and `tmux`, which need WSL.
 
 ## The workflow
 

@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from _env import BIN, HERE, Home, load
+from _env import BIN, HERE, WINDOWS, Home, assert_private, fakebin, load, share
 from test_guard import run
 
 tool = load("mysql-tool")
@@ -171,6 +171,7 @@ class ClientTest(unittest.TestCase):
         self.assertFalse(os.path.exists(old))
         self.assertTrue(os.path.exists(fresh))
 
+    @unittest.skipIf(WINDOWS, "Windows has no SIGTERM: a killed run leaves the file for the hourly sweep")
     def test_sigterm_removes_the_option_file(self):
         os.environ["FAKE_SLEEP"] = "20"
         env = dict(os.environ, DYNAMIA_MYSQL_HOME=self.h.dir.name)
@@ -190,6 +191,8 @@ class ClientTest(unittest.TestCase):
         os.environ["FAKE_SLEEP"] = "3"
         msg = tool.start_detached(self.profile(), "CLONE INSTANCE FROM 'c'@'h':3306 IDENTIFIED BY '@@ENV:REPL_PW@@'", wait=1)
         self.assertIn("background", msg)
+        if WINDOWS:
+            time.sleep(3)  # an open log cannot be deleted there: let the client end before the cleanup
         os.environ.pop("FAKE_SLEEP")
         os.environ["FAKE_FAIL"] = "ERROR 3869: clone failed s3cr3t-pw!"
         with self.assertRaises(tool.Fail) as cm:
@@ -339,12 +342,15 @@ class StatusAndMiscTest(unittest.TestCase):
     def test_backup_folder_is_private_and_mariadb_file_names_verify(self):
         with tempfile.TemporaryDirectory() as d:
             self.h = Home({**VER, "SHOW GLOBAL VARIABLES": "Variable_name\tValue\ndatadir\t%s\n" % d})
-            os.environ["PATH"] = os.path.join(HERE, "fakebin") + os.pathsep + os.environ["PATH"]
+            os.environ["PATH"] = fakebin() + os.pathsep + os.environ["PATH"]
             try:
                 target = os.path.join(d, "b")
-                os.makedirs(target, mode=0o755)
+                os.makedirs(target)
+                share(target)
+                self.assertFalse(tool.is_private(target))
                 tool.run_backup("src", "dump", target)
-                self.assertEqual(oct(os.stat(target).st_mode & 0o777), "0o700")
+                assert_private(self, tool, target)
+                assert_private(self, tool, os.path.join(target, "dump.sql"))
                 t2 = os.path.join(d, "m")
                 tool.run_backup("src", "xtrabackup", t2)
                 os.rename(os.path.join(t2, "xtrabackup_checkpoints"), os.path.join(t2, "mariadb_backup_checkpoints"))

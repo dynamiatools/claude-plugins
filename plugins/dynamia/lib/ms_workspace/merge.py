@@ -15,6 +15,7 @@ import time
 
 import sys
 
+from .compat import program
 from .core import Workspace, die, git, git_out, need_batch, batch_repos
 
 
@@ -30,7 +31,7 @@ class GhError(Exception):
 
 
 def _gh(wt, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["gh", *args], cwd=wt, capture_output=True, text=True)
+    return subprocess.run([program("gh"), *args], cwd=wt, capture_output=True, text=True)
 
 
 def find_pr(wt, branch: str) -> dict | None:

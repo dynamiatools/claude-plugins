@@ -52,15 +52,19 @@ async function follow ($: Engine) {
   await update($, shown, () => null)
 }
 
+const isWindows = (path: string) => /^[A-Za-z]:/.test(path)
+
 /**
  * Claude Code's temp folder for this session, where a pasted image is stored as
  * `images/<N>.<ext>`: `<CLAUDE_CODE_TMPDIR or /tmp>/claude-<uid>/<project path, dashed>/<session id>`.
+ * On Windows the folder is `<TEMP>/claude`, with no user id.
  */
 async function sessionFolder ($: Engine) {
   if (folder) return folder
   const id = await $.session.id()
-  const base = ((await $.env.get('CLAUDE_CODE_TMPDIR')) || '/tmp').replace(/\/+$/, '')
-  const root = `${base}/claude-${(await $.process.run(['id', '-u'])).stdout.trim()}`
+  const windows = isWindows(await $.session.cwd())
+  const base = ((await $.env.get('CLAUDE_CODE_TMPDIR')) || (windows && (await $.env.get('TEMP'))) || '/tmp').replaceAll(windows ? '\\' : '/', '/').replace(/\/+$/, '')
+  const root = windows ? `${base}/claude` : `${base}/claude-${(await $.process.run(['id', '-u'])).stdout.trim()}`
   const names = new Set([await $.session.root(), await $.session.cwd()].map(path => path.replace(/[^a-zA-Z0-9]/g, '-')))
   for (const name of names) {
     if (await $.fs.exists(`${root}/${name}/${id}/images`)) return (folder = `${root}/${name}/${id}`)
@@ -82,12 +86,13 @@ async function fileOf ($: Engine, id: number) {
 }
 
 // The converters tried in order, the first that works kept: ImageMagick 7 and 6, `sips` on macOS.
+// Only the first on Windows, where `convert` is a system tool that converts disks.
 const TOOLS = ['magick', 'convert', 'sips'] as const
 let tool: (typeof TOOLS)[number] | undefined
 
 /** The picture shrunk to a 24-bit BMP at `out`, the longest side `SOURCE_PIXELS`. */
 async function shrink ($: Engine, file: string, out: string) {
-  for (const name of tool ? [tool] : TOOLS) {
+  for (const name of tool ? [tool] : isWindows(file) ? TOOLS.slice(0, 1) : TOOLS) {
     const argv = name === 'sips'
       ? ['sips', '-s', 'format', 'bmp', '-Z', String(SOURCE_PIXELS), file, '--out', out]
       : [name, file, '-resize', `${SOURCE_PIXELS}x${SOURCE_PIXELS}>`, `BMP3:${out}`]
@@ -116,7 +121,8 @@ async function load ($: Engine, id: number) {
     }
     if (!file) throw new Error(NOT_STORED)
     const cache = `${await sessionFolder($)}/hover-preview`
-    await $.process.run(['mkdir', '-p', cache])
+    if (isWindows(cache)) await $.process.run(['cmd.exe', '/d', '/c', 'mkdir', cache.replaceAll('/', '\\')])
+    else await $.process.run(['mkdir', '-p', cache])
     const out = `${cache}/${id}.bmp`
     await shrink($, file, out)
     const pixels = parseBmp(Uint8Array.fromBase64((await $.fs.read(out, { as: 'bytes' })).base64))
@@ -132,11 +138,15 @@ async function load ($: Engine, id: number) {
   await update($, pictures, now => ({ ...now, [id]: picture })).catch(() => undefined)
 }
 
-/** Opens image `id` in the system's viewer: `open` on macOS, `xdg-open` elsewhere. */
+/** Opens image `id` in the system's viewer: `open` on macOS, Explorer's on Windows, `xdg-open` elsewhere. */
 async function openImage ($: Engine, id: number) {
   const picture = (await read($, pictures))[id]
   const file = picture && !('error' in picture) ? picture.file : await fileOf($, id)
   if (!file) return
+  if (isWindows(file)) {
+    await $.process.run(['explorer.exe', file.replaceAll('/', '\\')]).catch(() => undefined)
+    return
+  }
   const opener = (await $.process.run(['uname', '-s']).catch(() => undefined))?.stdout.trim() === 'Darwin' ? 'open' : 'xdg-open'
   await $.process.run([opener, file]).catch(() => undefined)
 }

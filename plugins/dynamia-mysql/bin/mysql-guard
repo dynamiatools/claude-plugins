@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook (Bash, Read, Grep) for MySQL, Percona Server and MariaDB work.
+"""PreToolUse hook (Bash, PowerShell, Read, Grep) for MySQL, Percona Server and MariaDB work.
 
 Silent unless the command touches a MySQL-family tool, a datadir or this plugin's private folder. Then:
   deny  (exit 2)  a password in argv or SQL text, reading secrets or credential files, reading account
@@ -26,16 +26,16 @@ RELEVANT = re.compile(r"(?<![\w-])(mysql\w*|mariadb\w*|mariabackup|xtrabackup|pe
 EXEMPT_FIRST = {"git", "grep", "rg", "ls", "head", "tail", "man", "which", "type", "cd", "pwd", "diff", "wc"}
 SAFE_SUBS = r"(?:query|inspect|info|replica-status|plan-replica|diagnose|plan-failover|audit-config|audit-accounts|slow-queries|locks|" \
             r"schema-diff|upgrade-check|monitor|scan-secrets|profiles|secrets|conn-list|verify-backup|secret-set|secret-gen)"
-SAFE_TOOL = re.compile(r"^\s*(?:python3?\s+)?(?:\S*/)?mysql-tool\s+" + SAFE_SUBS + r"\b")
+SAFE_TOOL = re.compile(r"^\s*(?:python3?\s+)?(?:\S*[/\\])?mysql-tool\s+" + SAFE_SUBS + r"\b")
 SPLIT = re.compile(r"&&|\|\||[;\n|]")
 REDIRECT = re.compile(r"[<>`]|\$\(")
 DATADIR = (r"(?:/var/lib/(?:mysql|mariadb)\S*|\S*/(?:mysql|mariadb)[\w-]*/(?:data|db)\S*|\S*mysql-?data\S*|\bdatadir\b)")
 
 SECRET_DIR = re.compile(r"\.config/dynamia-mysql|dynamia-mysql/(?:secrets\.env|tmp)")
-BARE_SECRET = re.compile(r"^\s*(?:sudo\s+)?(?:cat|less|more|head|tail|bat|nl|xxd|od|strings|base64)\s+(?:-\S+\s+)*secrets\.env")
-TOOL_OK = re.compile(r"^\s*(?:python3?\s+)?(?:\S*/)?mysql-tool\s+(?:secret-set|secret-gen|secrets|profiles|scan-secrets)\b")
+BARE_SECRET = re.compile(r"^\s*(?:sudo\s+)?(?:cat|less|more|head|tail|bat|nl|xxd|od|strings|base64|gc|type|(?i:get-content))\s+(?:-\S+\s+)*secrets\.env")
+TOOL_OK = re.compile(r"^\s*(?:python3?\s+)?(?:\S*[/\\])?mysql-tool\s+(?:secret-set|secret-gen|secrets|profiles|scan-secrets)\b")
 CRED_FILES = re.compile(r"/etc/mysql|/etc/my\.cnf|(?:^|[\s/~])\.my\.cnf|mylogin\.cnf|debian\.cnf|\.mysql_history")
-READERS = re.compile(r"\b(?:cat|less|more|head|tail|grep|egrep|rg|awk|sed|strings|cp|base64|xxd|od|nl|bat|cut)\b")
+READERS = re.compile(r"(?i)\b(?:get-content|gc|type|select-string|copy-item|cat|less|more|head|tail|grep|egrep|rg|awk|sed|strings|cp|base64|xxd|od|nl|bat|cut)\b")
 
 DENY_ARGV = [  # run on the command with quoted text blanked, so a quoted '-pX' inside SQL is not a password
     (r"(?<![\w-])-p(?!\s|$)\S", "a password on the command line (-pSECRET)", 0),
@@ -80,7 +80,7 @@ ASK = [
 
 
 # `mysql-tool exec-test PROFILE "<one quoted statement>"` and nothing else on the line (quoted text already blanked).
-EXEC_TEST = re.compile(r"^\s*(?:python3?\s+)?(?:\S*/)?mysql-tool\s+exec-test\s+([\w.-]+)\s+''\s*$")
+EXEC_TEST = re.compile(r"^\s*(?:python3?\s+)?(?:\S*[/\\])?mysql-tool\s+exec-test\s+([\w.-]+)\s+''\s*$")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 DENY_HINT = "; on a profile the user marked env = \"test\" in profiles.toml, run it with: mysql-tool exec-test PROFILE \"SQL\""
 
@@ -143,7 +143,7 @@ def read_only_tool(cmd):
     return bool(segs) and not shell_active(cmd) and all(SAFE_TOOL.match(x) for x in segs)
 
 
-RUN_TOOL = re.compile(r"^\s*(?:python3?\s+)?(?:\S*/)?mysql-tool\s+run\b")
+RUN_TOOL = re.compile(r"^\s*(?:python3?\s+)?(?:\S*[/\\])?mysql-tool\s+run\b")
 
 
 def run_tool(cmd):
@@ -152,12 +152,12 @@ def run_tool(cmd):
     return len(segs) == 1 and bool(RUN_TOOL.match(segs[0])) and not shell_active(cmd)
 
 
-EXEC_UPDATE = re.compile(r"^\s*(?:python3?\s+)?(?:\S*/)?mysql-tool\s+exec-update\s+([\w.-]+)\s+''(?:\s+--db\s+[\w$-]+)?\s*$")
+EXEC_UPDATE = re.compile(r"^\s*(?:python3?\s+)?(?:\S*[/\\])?mysql-tool\s+exec-update\s+([\w.-]+)\s+''(?:\s+--db\s+[\w$-]+)?\s*$")
 
 
 def exec_update_decision(cmd):
     """An UPDATE through the tool: always asks, showing the statement. The tool itself enforces localhost and a real WHERE."""
-    sql = re.sub(r"^\s*(?:python3?\s+)?(?:\S*/)?mysql-tool\s+exec-update\s+[\w.-]+\s+", "", cmd).strip()
+    sql = re.sub(r"^\s*(?:python3?\s+)?(?:\S*[/\\])?mysql-tool\s+exec-update\s+[\w.-]+\s+", "", cmd).strip()
     return "ask", ["UPDATE on a local connection, confirm the statement: %s" % sql[:400]]
 
 
@@ -169,6 +169,7 @@ def unfiltered_dml(cmd):
 
 
 def check_file(path):
+    path = path.replace("\\", "/")
     if path and SECRET_DIR.search(path) and not path.endswith(("profiles.toml", "connections.json")):
         return "deny", ["reading this plugin's secrets or temporary files (the profiles file is fine to read)"]
     if path and CRED_FILES.search(path):
@@ -182,14 +183,17 @@ def check(tool, ti):
     cmd = ti.get("command", "")
     if not cmd.strip():
         return None
-    if (SECRET_DIR.search(cmd) or BARE_SECRET.search(cmd)) and not (TOOL_OK.match(cmd) and not REDIRECT.search(cmd)):
+    slashed = cmd.replace("\\", "/")  # Windows paths, for the checks that look for a file
+    if (SECRET_DIR.search(slashed) or BARE_SECRET.search(cmd)) and not (TOOL_OK.match(cmd) and not REDIRECT.search(cmd)):
         return "deny", ["reading this plugin's secrets or temporary files (use the Read tool for profiles.toml)"]
-    if CRED_FILES.search(cmd) and READERS.search(cmd):
+    if CRED_FILES.search(slashed) and READERS.search(cmd):
         return "deny", ["reading a MySQL credentials file (ask the user to check it)"]
     if not RELEVANT.search(cmd) or exempt(cmd) or git_text_only(cmd):
         return None
     norm = re.sub(r"/\*.*?\*/", " ", cmd, flags=re.S)
     bare = re.sub(r"'[^']*'|\"[^\"]*\"", "''", norm)
+    if tool == "PowerShell":  # its own parameters, not a -pSECRET
+        bare = re.sub(r"(?<![\w-])-p(?:ath|attern|arent|roperty|assthru|rocess\w*)\b", " ", bare)
     deny = [why for rx, why, fl in DENY_ARGV if re.search(rx, bare, fl)]
     deny += [why for rx, why in DENY_TEXT if re.search(rx, norm, I)]
     et = EXEC_TEST.match(bare)
@@ -239,6 +243,8 @@ def main():
               "'@@ENV:NAME@@'), and destructive statements are for the user to run, not for the agent%s."
               % ("; ".join(sorted(set(reasons))), hint), file=sys.stderr)
         return 2
+    if kind == "allow" and data.get("tool_name") == "PowerShell":
+        return 0  # (...) runs a command there and shell_active() reads only POSIX syntax, so the normal prompt decides
     if kind == "allow":
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "allow",

@@ -13,6 +13,7 @@ import os
 import re
 from pathlib import Path
 
+from .compat import is_within, native_path
 from .guard import SHELLS, _git_subcommand, _segments, _strip
 
 NEVER = {"sudo", "su", "doas", "pkexec", "runuser"}
@@ -89,9 +90,9 @@ def _roots(m: dict) -> list[str]:
 def inside(path: str, m: dict, cwd: str) -> bool:
     if path in ("/dev/null", "/dev/stderr", "/dev/stdout"):
         return True
-    p = os.path.expanduser(path)
+    p = os.path.expanduser(native_path(path))
     full = os.path.realpath(p if os.path.isabs(p) else os.path.join(cwd, p))
-    return any(full == r or full.startswith(r + os.sep) for r in _roots(m))
+    return any(is_within(full, r) for r in _roots(m))
 
 
 def _operands(args: list[str]) -> list[str]:
@@ -133,9 +134,11 @@ def _proc_text(pid: int) -> tuple[str, str, str]:
 
 def _mission_owns(pid: int, m: dict) -> bool | None:
     """True: gone or started by the mission. False: somebody else's. None: cannot tell on this platform."""
+    if pid <= 1:
+        return False
     if not Path("/proc/self").exists():
         return None
-    if pid <= 1 or pid in _session_chain():
+    if pid in _session_chain():
         return False
     base = Path(f"/proc/{pid}")
     if not base.exists():
@@ -203,6 +206,8 @@ def _name_matches(prog: str, args: list[str]) -> tuple[list[int], str]:
         pattern = re.compile(pos[0])
     except re.error:
         return [], f"{prog}: invalid pattern"
+    if not Path("/proc/self").exists():
+        return [], f"{prog} cannot be checked on this system"
     me, chain, hits = os.getuid(), _session_chain(), []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit() or int(entry.name) in chain:

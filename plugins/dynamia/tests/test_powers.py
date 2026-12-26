@@ -5,11 +5,22 @@ downloaded or installed.
 """
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from ms_workspace.compat import bash  # noqa: E402
+
 SCRIPT = Path(__file__).resolve().parent.parent / "skills/powers-installers/scripts/powers.sh"
+
+
+# bin/bash.exe of Git for Windows puts its own folders before PATH, and the real curl would win over the fake one: use the plain shell.
+WINDOWS = os.name == "nt"
+USR_BIN = Path(bash()).parent.parent / "usr" / "bin"
+BASH = str(USR_BIN / "bash.exe") if WINDOWS else "bash"
+PATH = "{};" + str(USR_BIN) if WINDOWS else "{}:/usr/bin:/bin"
 
 
 class TestPowers(unittest.TestCase):
@@ -20,15 +31,16 @@ class TestPowers(unittest.TestCase):
         self.stubs.mkdir()
         self.calls = self.home / "calls.log"
         self.addCleanup(self.tmp.cleanup)
+        self.stub("unzip", "exit 0\n")   # without it uv is installed with winget on Windows
 
     def stub(self, name, body):
         p = self.stubs / name
-        p.write_text("#!/bin/sh\n" + body)
+        p.write_text("#!/bin/sh\n" + body, newline="\n")
         p.chmod(0o755)
 
     def run_powers(self, *args):
-        env = {"HOME": str(self.home), "PATH": f"{self.stubs}:/usr/bin:/bin", "CALLS": str(self.calls)}
-        return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env)
+        env = {"HOME": str(self.home), "PATH": PATH.format(self.stubs), "CALLS": self.calls.as_posix()}
+        return subprocess.run([BASH, str(SCRIPT), *args], capture_output=True, text=True, env=env)
 
     def calls_made(self):
         return self.calls.read_text() if self.calls.exists() else ""

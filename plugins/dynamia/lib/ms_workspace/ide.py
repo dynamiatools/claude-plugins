@@ -23,13 +23,14 @@ workspace.toml (all optional):
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
 from pathlib import Path
 
 from .batches import valid_name
-from .compat import detach_kwargs
+from .compat import WINDOWS, detach_kwargs
 from .core import Workspace, batch_of_cwd, batch_repos, die, git_ok, need_batch
 
 # Launchers searched on PATH when [ide] has no explicit command; the Toolbox folder is where JetBrains puts its scripts.
@@ -37,15 +38,16 @@ CANDIDATES = {
     "code": ["code", "codium"],
     "idea": ["idea", "idea.sh", "intellij-idea-ultimate", "intellij-idea-community", "idea-community"],
 }
-TOOLBOX = Path("~/.local/share/JetBrains/Toolbox/scripts").expanduser()
+TOOLBOX = (Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") if WINDOWS else Path.home() / ".local" / "share") / "JetBrains" / "Toolbox" / "scripts"
 
 
 def find_ide(ws: Workspace, ide: str) -> list[str] | None:
     """Command (as an argv prefix) that launches the IDE, from [ide] or from PATH; None when it is not installed."""
     configured = ws.get("ide", ide, default="")
     if configured:
-        argv = shlex.split(configured)
-        return argv if argv and shutil.which(argv[0]) else None
+        argv = [w.strip('"') for w in shlex.split(configured, posix=False)] if WINDOWS else shlex.split(configured)   # keeps C:\\paths
+        found = shutil.which(argv[0]) if argv else None
+        return [found, *argv[1:]] if found else None
     for name in CANDIDATES[ide]:
         found = shutil.which(name) or shutil.which(name, path=str(TOOLBOX))
         if found:

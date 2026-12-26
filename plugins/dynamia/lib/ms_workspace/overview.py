@@ -208,10 +208,10 @@ def cmd_doctor(ws: Workspace | None) -> int:
 
     print("Resources:")
     try:
-        mem = next(l for l in Path("/proc/meminfo").read_text().splitlines() if l.startswith("MemAvailable"))
-        ram = int(mem.split()[1]) // (1024 * 1024)
+        from .sysinfo import memory
+        ram = int(memory()["available_gb"])
         ok(f"{ram}G RAM available") if ram >= 4 else warn(f"only {ram}G RAM available")
-    except (OSError, StopIteration, ValueError):
+    except (OSError, KeyError, TypeError, ValueError):
         pass
     disk = shutil.disk_usage(ws.root if ws else Path.home()).free // 2**30
     ok(f"{disk}G disk free") if disk >= 10 else warn(f"only {disk}G disk free")

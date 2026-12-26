@@ -1,5 +1,7 @@
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -51,10 +53,26 @@ def git(repo: str, *argv: str):
                    env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
 
 
+def remove(d: str):
+    def writable(fn, path, _):  # Windows does not delete git's read-only objects
+        os.chmod(path, stat.S_IWRITE)
+        fn(path)
+    shutil.rmtree(d, onerror=writable)
+
+
 class Base(unittest.TestCase):
+    def fake_gh(self) -> str:
+        if os.name != "nt":
+            return str(HERE / "fake_gh")
+        d = tempfile.mkdtemp()
+        self.addCleanup(remove, d)
+        cmd = Path(d) / "gh.cmd"
+        cmd.write_text(f'@"{shutil.which("sh")}" "{(HERE / "fake_gh").as_posix()}" %*\n')
+        return str(cmd)
+
     def make_repo(self) -> str:
         d = tempfile.mkdtemp()
-        self.addCleanup(subprocess.run, ["rm", "-rf", d])
+        self.addCleanup(remove, d)
         git(d, "init", "-q", "-b", "main")
         return d
 
@@ -66,7 +84,7 @@ class Base(unittest.TestCase):
 
 class GhLite(Base):
     def setUp(self):
-        self.s = self.serve("gh_lite.py", DYNAMIA_GH=str(HERE / "fake_gh"))
+        self.s = self.serve("gh_lite.py", DYNAMIA_GH=self.fake_gh())
 
     def test_all_tools_are_read_only(self):
         self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in self.s.tools().values()))
@@ -146,7 +164,7 @@ class GitOverview(Base):
         self.assertEqual((row["branch"], row["dirty"], row["ahead"], row["last"][8:]), ("main", 1, None, "first"))
 
         parent = tempfile.mkdtemp()
-        self.addCleanup(subprocess.run, ["rm", "-rf", parent])
+        self.addCleanup(remove, parent)
         for name in ("one", "two"):
             os.mkdir(f"{parent}/{name}")
             git(f"{parent}/{name}", "init", "-q")
@@ -155,7 +173,7 @@ class GitOverview(Base):
 
     def test_no_repo_is_an_error(self):
         d = tempfile.mkdtemp()
-        self.addCleanup(subprocess.run, ["rm", "-rf", d])
+        self.addCleanup(remove, d)
         self.assertTrue(self.serve("git_overview.py", DYNAMIA_ROOT=d).call("repos")["isError"])
 
 
@@ -201,7 +219,7 @@ class Board(Base):
         self.repo = self.make_repo()
         git(self.repo, "remote", "add", "origin", "git@github.com:o/r.git")
         self.state = tempfile.mkdtemp()
-        self.addCleanup(subprocess.run, ["rm", "-rf", self.state])
+        self.addCleanup(remove, self.state)
         self.env = {"DYNAMIA_ROOT": self.repo, "DYNAMIA_STATE": self.state}
 
     def test_set_list_and_drop_persist_between_servers(self):

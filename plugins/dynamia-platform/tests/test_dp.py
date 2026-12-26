@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -7,13 +8,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "bin"
+SH = shutil.which("sh") or "sh"
 
 FULL_BOTH = ("dynamia new --name shop --scaffold both --backend-lang java --group-id com.acme --artifact-id shop "
              "--version 1.0.0 --description x --frontend vue --pm pnpm --yes --no-git")
 
 
 def run(script, stdin="", *args):
-    return subprocess.run([str(BIN / script), *args], input=stdin, capture_output=True, text=True, timeout=20)
+    return subprocess.run([SH, str(BIN / script), *args], input=stdin, capture_output=True, text=True, timeout=20)
 
 
 def bash_payload(command):
@@ -167,7 +169,7 @@ class CliUpdate(unittest.TestCase):
 
     def fake(self, name, body):
         p = self.bin / name
-        p.write_text("#!/bin/sh\n" + body)
+        p.write_text("#!/bin/sh\n" + body, newline="\n")
         p.chmod(0o755)
 
     def setup_tools(self, installed, latest, install_ok=True):
@@ -181,8 +183,8 @@ class CliUpdate(unittest.TestCase):
             f'esac\n'))
 
     def run_cli(self, *args):
-        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": os.environ.get("HOME", "/root")}
-        return subprocess.run([str(BIN / "dp-cli-update"), *args], capture_output=True, text=True, timeout=20, env=env)
+        env = {"PATH": os.pathsep.join([str(self.bin), os.path.dirname(SH), "/usr/bin", "/bin"]), "HOME": os.environ.get("HOME", "/root")}
+        return subprocess.run([SH, str(BIN / "dp-cli-update"), *args], capture_output=True, text=True, timeout=20, env=env)
 
     def test_current(self):
         self.setup_tools("1.2.0", "1.2.0")

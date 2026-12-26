@@ -74,7 +74,7 @@ function code (lines: string[]): Item[] {
 
 /** The outline of `text`, by the extension of `path`; empty for a kind of file with no outline. */
 export function outlineOf (path: string, text: string): Item[] {
-  const name = path.slice(path.lastIndexOf('/') + 1).toLowerCase()
+  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1).toLowerCase()
   const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : ''
   const lines = text.split('\n')
   if (ext === 'md' || ext === 'markdown' || ext === 'mdx') return markdown(lines)

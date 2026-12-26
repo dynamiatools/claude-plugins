@@ -55,7 +55,103 @@ class Fail(Exception):
     pass
 
 
+# ---- private files --------------------------------------------------------------------------
+# POSIX: mode bits. Windows: os.stat reports 0666 for every file and chmod cannot restrict one, so the access list is what counts.
+
+WINDOWS = os.name == "nt"
+TRUSTED_SIDS = {"SY", "S-1-5-18", "BA", "S-1-5-32-544", "OW", "S-1-3-4"}  # SYSTEM, Administrators, the file's owner
+
+
+def _windows_sddl(path):
+    """The owner and access list of path, as an SDDL string."""
+    import ctypes
+    from ctypes import wintypes
+    adv, k32 = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
+    adv.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD] + [ctypes.c_void_p] * 5
+    adv.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    adv.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p]
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+    sd, text = ctypes.c_void_p(), ctypes.c_void_p()
+    rc = adv.GetNamedSecurityInfoW(os.path.abspath(path), 1, 5, None, None, None, None, ctypes.byref(sd))  # file object; owner + DACL
+    if rc:
+        raise Fail("cannot read the permissions of %s (Windows error %d)" % (path, rc))
+    try:
+        if not adv.ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 5, ctypes.byref(text), None):
+            raise Fail("cannot read the permissions of %s (Windows error %d)" % (path, ctypes.get_last_error()))
+        try:
+            return ctypes.wstring_at(text)
+        finally:
+            k32.LocalFree(text)
+    finally:
+        k32.LocalFree(sd)
+
+
+_USER_SID = []
+
+
+def _windows_user_sid():
+    if not _USER_SID:
+        r = subprocess.run([_system32("whoami.exe"), "/user", "/fo", "csv", "/nh"], capture_output=True, timeout=20)
+        m = re.search(rb"S-1-[0-9-]+", r.stdout)
+        if r.returncode or not m:
+            raise Fail("cannot tell which Windows user this is (whoami failed)")
+        _USER_SID.append(m.group(0).decode())
+    return _USER_SID[0]
+
+
+def _system32(exe):
+    return os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", exe)
+
+
+def sddl_is_private(sddl, user_sid):
+    """True when only the user, SYSTEM and Administrators are allowed in. An entry this cannot read counts as open."""
+    trusted = TRUSTED_SIDS | {user_sid}
+    owner = re.match(r"O:(S-1-[0-9-]+|[A-Z]{2})", sddl)
+    dacl = re.search(r"D:([A-Z_]*)((?:\([^()]*\))*)(?=$|S:)", sddl)  # a conditional entry has inner parentheses: no match
+    if not owner or owner.group(1) not in trusted or not dacl or "NO_ACCESS_CONTROL" in dacl.group(1):
+        return False
+    for ace in re.findall(r"\(([^()]*)\)", dacl.group(2)):
+        f = ace.split(";")
+        if len(f) < 6:
+            return False
+        inherit_only = "IO" in re.findall("..", f[1])  # applies to children, not to this file
+        if f[0] not in ("D", "OD", "XD") and not inherit_only and f[5] not in trusted:
+            return False
+    return True
+
+
+def is_private(path):
+    """Nobody but the user (and the system's administrators) can read path."""
+    if WINDOWS:
+        return sddl_is_private(_windows_sddl(path), _windows_user_sid())
+    return not os.stat(path).st_mode & 0o077
+
+
+def make_private(path):
+    """Leaves path to the user alone. In a folder on Windows the files created later inherit it."""
+    if not WINDOWS:
+        os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+        return
+    if is_private(path):
+        return
+    flags = "(OI)(CI)F" if os.path.isdir(path) else "F"
+    grants = ["*%s:%s" % (sid, flags) for sid in (_windows_user_sid(), "S-1-5-18", "S-1-5-32-544")]
+    icacls = _system32("icacls.exe")
+    for args in (["/reset"], ["/inheritance:r", "/grant:r"] + grants):  # reset drops explicit entries, which /inheritance:r would keep
+        subprocess.run([icacls, path] + args, capture_output=True, timeout=30)
+    if not is_private(path):
+        raise Fail("cannot make %s private: remove the other users from its permissions" % path)
+
+
+def private_dir(path):
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    make_private(path)
+
+
 # ---- secrets and profiles -------------------------------------------------------------------
+
+PRIVATE_HINT = "remove them in Properties > Security" if WINDOWS else "chmod 600"
+
 
 def secrets_path():
     return os.path.join(HOME(), "secrets.env")
@@ -65,8 +161,8 @@ def load_secrets():
     p = secrets_path()
     if not os.path.exists(p):
         return {}
-    if os.stat(p).st_mode & 0o077:
-        raise Fail("%s must not be readable by group or others (chmod 600)" % p)
+    if not is_private(p):
+        raise Fail("%s must not be readable by other users (%s)" % (p, PRIVATE_HINT))
     out = {}
     with open(p, encoding="utf-8") as fh:
         for line in fh.read().split("\n"):
@@ -87,7 +183,7 @@ def store_secret(name, value, force=False):
     if name in cur and not force:
         raise Fail("%s already exists (use --force to replace it)" % name)
     cur[name] = value
-    os.makedirs(HOME(), mode=0o700, exist_ok=True)
+    private_dir(HOME())
     fd = os.open(secrets_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write("".join("%s=%s\n" % kv for kv in sorted(cur.items())))
@@ -120,7 +216,7 @@ def read_toml_profiles():
 
 CONN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
 CONN_STR = {"host": r"[A-Za-z0-9._:-]{1,253}", "user": r"[\w.@-]{1,64}", "secret": r"[A-Z][A-Z0-9_]*", "login_path": r"[\w.-]{1,64}",
-            "socket": r"/[\w./-]{1,200}", "client": r"[\w./-]{1,200}", "db": r"[A-Za-z0-9_$]{1,64}", "description": r"[^\x00-\x1f]{0,200}",
+            "socket": r"/[\w./-]{1,200}", "client": r"[\w./\\: ()-]{1,200}" if os.name == "nt" else r"[\w./-]{1,200}", "db": r"[A-Za-z0-9_$]{1,64}", "description": r"[^\x00-\x1f]{0,200}",
             "ssl_mode": r"(?i)DISABLED|PREFERRED|REQUIRED|VERIFY_CA|VERIFY_IDENTITY"}
 CONN_KEYS = set(CONN_STR) | {"port"}
 CONN_SECURITY = ("host", "port", "user", "secret", "login_path", "socket", "client")  # what decides where a secret goes
@@ -187,7 +283,10 @@ def read_connections(path):
 
 
 def write_connections(path, conns, private):
-    os.makedirs(os.path.dirname(path), mode=0o700 if private else 0o755, exist_ok=True)
+    if private:
+        private_dir(os.path.dirname(path))
+    else:
+        os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
     tmp = "%s.%d.tmp" % (path, os.getpid())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -215,7 +314,7 @@ def load_trusted():
 def trust(c):
     cur = load_trusted()
     cur.add(fingerprint(c))
-    os.makedirs(HOME(), mode=0o700, exist_ok=True)
+    private_dir(HOME())
     fd = os.open(trusted_path(), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump({"fingerprints": sorted(cur)}, fh)
@@ -319,8 +418,7 @@ def tmp_dir(max_age=3600):
     """Private scratch folder. Files older than max_age are leftovers of a killed run and are removed."""
     import time
     d = os.path.join(HOME(), "tmp")
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    os.chmod(d, 0o700)
+    private_dir(d)
     for name in os.listdir(d):
         p = os.path.join(d, name)
         try:
@@ -370,6 +468,11 @@ def client_args(prof, readonly, database=None):
     return args, cnf, pw
 
 
+def client_text(raw):
+    """What the client printed: it talks utf8mb4 on every system, whatever the console's code page is."""
+    return raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
 def run_sql(prof, sql, readonly=True, timeout=60, database=None, prelude=""):
     """Runs sql through the client over stdin. Returns stdout. Raises Fail with a redacted message.
     prelude is trusted session setup (SET SESSION ...) built by this tool, sent before the checked statement."""
@@ -377,12 +480,12 @@ def run_sql(prof, sql, readonly=True, timeout=60, database=None, prelude=""):
     extra = [pw] if pw else []
     try:
         try:
-            r = subprocess.run(args, input=prelude + fill_placeholders(sql), capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(args, input=(prelude + fill_placeholders(sql)).encode("utf-8"), capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             raise Fail("timeout after %ss; the statement may still be running on the server" % timeout)
         if r.returncode:
-            raise Fail(redact(r.stderr.strip() or "client exited %d" % r.returncode, extra))
-        return redact(r.stdout, extra)
+            raise Fail(redact(client_text(r.stderr).strip() or "client exited %d" % r.returncode, extra))
+        return redact(client_text(r.stdout), extra)
     finally:
         if cnf and os.path.exists(cnf):
             os.unlink(cnf)
@@ -392,17 +495,18 @@ def start_detached(prof, sql, wait=5):
     """For statements that can run for hours (CLONE): start the client, report an early error, then leave it running."""
     args, cnf, pw = client_args(prof, False)
     log = tempfile.NamedTemporaryFile(dir=tmp_dir(), suffix=".log", delete=False)
+    detached = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW} if WINDOWS else {"start_new_session": True}
     try:
-        proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=log, stderr=log, text=True, start_new_session=True)
-        proc.stdin.write(fill_placeholders(sql))
+        proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=log, stderr=log, **detached)
+        proc.stdin.write(fill_placeholders(sql).encode("utf-8"))
         proc.stdin.close()
         try:
             rc = proc.wait(timeout=wait)
         except subprocess.TimeoutExpired:
             return "started in the background; poll performance_schema.clone_status and clone_progress (STATE, ERROR_NO) and do not start another one"
         log.flush()
-        with open(log.name) as fh:
-            text = redact(fh.read().strip(), [pw] if pw else [])
+        with open(log.name, "rb") as fh:
+            text = redact(client_text(fh.read()).strip(), [pw] if pw else [])
         if rc and "3707" in text:  # documented: the clone is done, mysqld just cannot restart itself without a supervisor
             return "clone copied the data, but mysqld is not under a supervisor (error 3707) and shut itself down: start the server again, then check clone_status"
         if rc:
@@ -463,6 +567,25 @@ def parse_env_specs(specs):
     return out
 
 
+def startable(command):
+    """Windows starts gradlew.bat or npm.cmd only when named in full, so `./gradlew` and `npm` are resolved here as a shell would."""
+    if not WINDOWS or os.path.splitext(command[0])[1]:
+        return command
+    exts = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    if os.path.dirname(command[0]):
+        found = next((os.path.abspath(command[0] + e) for e in exts if os.path.isfile(command[0] + e)), None)
+    else:
+        found = next(filter(None, (shutil.which(command[0] + e) for e in exts)), None)
+    return [found or command[0]] + list(command[1:])
+
+
+def stop_child(proc):
+    if WINDOWS:  # terminate() would stop only the .bat and leave the program it started running
+        subprocess.run([_system32("taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        proc.terminate()
+
+
 def run_with_connection(prof, specs, command):
     """Runs a command with env vars built from a saved connection. The password reaches only that child's environment (never argv,
     never this tool's output: the child's output is redacted). Template fields: {host} {port} {user} {password} {db}."""
@@ -488,17 +611,17 @@ def run_with_connection(prof, specs, command):
                 raise Fail("--env %s uses {%s}, which this connection does not have" % (name, f))
         child_env[name] = re.sub(r"\{(\w+)\}", lambda m: values[m.group(1)], tpl)
     try:
-        proc = subprocess.Popen(command, env=child_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
+        proc = subprocess.Popen(startable(command), env=child_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
     except OSError as e:
         raise Fail("cannot start %s: %s" % (command[0], e))
-    signal.signal(signal.SIGTERM, lambda *_: (proc.terminate(), sys.exit(143)))  # stop the child with us
+    signal.signal(signal.SIGTERM, lambda *_: (stop_child(proc), sys.exit(143)))  # stop the child with us
     try:
         for line in proc.stdout:
             sys.stdout.write(redact(line))
             sys.stdout.flush()
         return proc.wait()
     except KeyboardInterrupt:
-        proc.terminate()
+        stop_child(proc)
         return proc.wait()
 
 
@@ -1202,11 +1325,12 @@ def scan_secrets(paths):
                     hits += scan_file(os.path.join(base, f))
         elif os.path.isfile(p):
             hits += scan_file(p)
-            if os.path.basename(p) == ".my.cnf" and os.stat(p).st_mode & 0o077:
-                notes.append("%s is readable by others (chmod 600)" % p)
-    for p in (secrets_path(), os.path.join(os.path.expanduser("~"), ".mylogin.cnf")):
-        if os.path.exists(p) and os.stat(p).st_mode & 0o077:
-            notes.append("%s is readable by others (chmod 600)" % p)
+            if os.path.basename(p) == ".my.cnf" and not is_private(p):
+                notes.append("%s is readable by others (%s)" % (p, PRIVATE_HINT))
+    login = os.path.join(os.environ.get("APPDATA", home), "MySQL", ".mylogin.cnf") if WINDOWS else os.path.join(home, ".mylogin.cnf")
+    for p in (secrets_path(), login):
+        if os.path.exists(p) and not is_private(p):
+            notes.append("%s is readable by others (%s)" % (p, PRIVATE_HINT))
     return hits, notes
 
 
@@ -1533,8 +1657,7 @@ def run_backup(name, method, target, dry_run=False):
         raise Fail("not enough free space at %s: %s free, about %s needed" % (parent, human(free), human(need)))
     if dry_run:
         return "dry run: %s of data, %s free, would write to %s" % (human(f["data_bytes"]), human(free), target)
-    os.makedirs(target, mode=0o700, exist_ok=True)
-    os.chmod(target, 0o700)  # a dump holds account hashes: nobody else may read the folder
+    private_dir(target)  # a dump holds account hashes: nobody else may read the folder
     pw = load_secrets().get(prof.get("secret", ""))
     if pw is None:
         raise Fail("profile %s needs a secret for backups" % name)
@@ -1550,7 +1673,7 @@ def run_backup(name, method, target, dry_run=False):
     man = {"method": method, "flavor": f["flavor"], "version": f["version"], "started": started,
            "finished": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "bytes": dir_bytes(target)}
     if method == "dump":
-        os.chmod(os.path.join(target, "dump.sql"), 0o600)
+        make_private(os.path.join(target, "dump.sql"))
         man["sha256"] = sha256_of(os.path.join(target, "dump.sql"))
     mfile = os.path.join(target, "backup-manifest.json")
     fd = os.open(mfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -1611,6 +1734,9 @@ def emit_rows(rs, as_json):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if WINDOWS and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for n in ("profiles", "secrets"):

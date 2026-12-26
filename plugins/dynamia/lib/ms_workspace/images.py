@@ -91,7 +91,7 @@ def extract_images(ws: Workspace, transcript: Path, session: str) -> int:
             target = d / day / f"{tm}_{session[:8]}_{i}.{EXT.get(mt, 'bin')}"
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(blob)
-            entry = {"ts": ts, "session": session, "file": str(target.relative_to(ws.root)), "media_type": mt,
+            entry = {"ts": ts, "session": session, "file": target.relative_to(ws.root).as_posix(), "media_type": mt,
                      "sha": sha, "bytes": len(blob), "cwd": cwd, "text": text}
             with open(index, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry, separators=(",", ":"), ensure_ascii=False) + "\n")

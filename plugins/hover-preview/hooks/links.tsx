@@ -27,7 +27,7 @@ async function locate ($: Engine, target: string) {
   const key = `${cwd}\n${root}\n${target}`
   const known = stats.get(key)
   if (known && Date.now() - known.at < STAT_MS) return known.path
-  const home = await $.env.get('HOME')
+  const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
   let found: string | null = null
   for (const base of new Set([cwd, root])) {
     const path = resolve(target, base, home)
@@ -58,8 +58,13 @@ async function peekAt ($: Engine, path: string, line: number | undefined): Promi
   return { ...base, total, lines }
 }
 
-/** Shows `path` in the file manager (opens it, with `isAlt`): Finder on macOS, the folder in `xdg-open` elsewhere. */
+/** Shows `path` in the file manager (opens it, with `isAlt`): Finder on macOS, Explorer on Windows, the folder in `xdg-open` elsewhere. */
 async function show ($: Engine, path: string, kind: 'file' | 'dir', isAlt: boolean) {
+  if (/^[A-Za-z]:/.test(path)) {
+    const file = path.replaceAll('/', '\\')
+    await $.process.run(isAlt || kind === 'dir' ? ['explorer.exe', file] : ['explorer.exe', `/select,${file}`]).catch(() => undefined)
+    return
+  }
   const isMac = (await $.process.run(['uname', '-s']).catch(() => undefined))?.stdout.trim() === 'Darwin'
   // shortcut: Linux has no portable "select this file"; open its folder. Revisit with org.freedesktop.FileManager1 ShowItems if wanted.
   const folder = kind === 'dir' ? path : path.slice(0, path.lastIndexOf('/')) || '/'

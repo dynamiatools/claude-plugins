@@ -56,7 +56,7 @@ def symbols(args: dict):
     p = inside(args["file"])
     if not p.is_file():
         raise ToolFail("not a file")
-    return symbols_of(p.read_text(errors="replace"), p.suffix)
+    return symbols_of(p.read_text(encoding="utf-8", errors="replace"), p.suffix)
 
 
 def callers(args: dict):

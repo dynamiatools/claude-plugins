@@ -13,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .compat import WINDOWS, current_user
 from .core import Workspace, die
 
 TOOLS = ("git", "gh", "python3", "node", "pnpm", "npm", "java", "mvn", "gradle", "docker", "tmux", "jq", "claude", "rtk")
@@ -47,6 +48,9 @@ def memory() -> dict:
         k, _, v = line.partition(":")
         if v.split():
             info[k] = float(v.split()[0])
+    if WINDOWS and not info:
+        from .winproc import memory_kb
+        info = memory_kb()
     if "MemTotal" not in info:  # macOS and others: total only
         try:
             info = {"MemTotal": os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024}
@@ -65,6 +69,9 @@ def cpu() -> dict:
         if line.startswith(("model name", "Model name")):
             model = line.partition(":")[2].strip()
             break
+    if WINDOWS and not model:
+        from .winproc import cpu_model
+        model = cpu_model()
     load = os.getloadavg() if hasattr(os, "getloadavg") else (0.0, 0.0, 0.0)
     cores = os.cpu_count() or 1
     return {"cores": cores, "model": model, "load": [round(x, 2) for x in load], "load_per_core": round(load[0] / cores, 2)}
@@ -72,6 +79,9 @@ def cpu() -> dict:
 
 def uptime_seconds() -> float | None:
     parts = read(proc_root() / "uptime").split()
+    if WINDOWS and not parts:
+        from .winproc import uptime
+        return uptime()
     return float(parts[0]) if parts else None
 
 
@@ -83,7 +93,7 @@ def dur(seconds: float) -> str:
 
 def disks(extra: list[Path]) -> list[dict]:
     out, seen = [], set()
-    for p in [Path("/"), Path("/tmp"), *extra]:
+    for p in [*([Path(Path.home().anchor)] if WINDOWS else [Path("/"), Path("/tmp")]), *extra]:
         try:
             dev = os.stat(p).st_dev
             if dev in seen:
@@ -118,7 +128,7 @@ def tool_version(name: str) -> str:
     if not path:
         return "missing"
     try:
-        r = subprocess.run([name, "-version" if name == "java" else "--version"], capture_output=True, text=True, timeout=4)
+        r = subprocess.run([path, "-version" if name == "java" else "--version"], capture_output=True, text=True, timeout=4)
         clean = re.sub(r"\x1b\[[0-9;]*m", "", (r.stdout or "") + "\n" + (r.stderr or ""))
         for line in clean.splitlines():   # first line that really names a version (Gradle prints a dashed banner first)
             if re.search(r"[A-Za-z]", line) and re.search(r"\d", line):
@@ -133,7 +143,7 @@ def collect(ws: Workspace | None, tools: bool) -> dict:
     up = uptime_seconds()
     data = {"os": os_name(), "kernel": f"{platform.system()} {platform.release()} {platform.machine()}", "host": socket.gethostname(),
             "uptime": dur(up) if up else "n/a", "cpu": c, "memory": mem, "disks": disks([ws.root] if ws else [Path.cwd()]),
-            "ip": primary_ip(), "timezone": time.strftime("%Z (UTC%z)"), "user": os.environ.get("USER") or os.environ.get("LOGNAME") or "?",
+            "ip": primary_ip(), "timezone": time.strftime("%Z (UTC%z)"), "user": current_user() or "?",
             "shell": os.environ.get("SHELL", "?"), "container": container_kind(), "python": platform.python_version()}
     if tools:
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -162,7 +172,7 @@ def cmd_sys(ws: Workspace | None, args: list[str]) -> int:
         return 0
     c, m = data["cpu"], data["memory"]
     print(f"{data['os']} | {data['kernel']} | host {data['host']} | up {data['uptime']}")
-    print(f"CPU: {c['cores']} cores" + (f" ({c['model']})" if c["model"] else "") + f" | load {' '.join(map(str, c['load']))} ({c['load_per_core']}/core)")
+    print(f"CPU: {c['cores']} cores" + (f" ({c['model']})" if c["model"] else "") + ("" if WINDOWS else f" | load {' '.join(map(str, c['load']))} ({c['load_per_core']}/core)"))   # Windows has no load average
     if m:
         avail = f", {m['available_gb']}G available ({m['available_pct']}%)" if m["available_gb"] is not None else ""
         print(f"Memory: {m['total_gb']}G total{avail} | swap {m['swap_total_gb']}G ({m['swap_used_pct']}% used)")

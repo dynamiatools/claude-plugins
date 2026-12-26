@@ -41,7 +41,7 @@ export const register: Register = on => {
 
   on('command.run', { name: 'outline' }, async ($, e) => {
     const arg = String(e.args ?? '').trim()
-    const path = arg.startsWith('/') ? arg : `${await $.session.cwd()}/${arg}`
+    const path = /^(\/|\\\\|[A-Za-z]:[\\/])/.test(arg) ? arg : `${await $.session.cwd()}/${arg}`
     if (!arg) return { text: 'Usage: /outline <path>' }
     return { text: (await show($, path, true)) ? `Outline of ${path}` : `No outline for ${path}` }
   })

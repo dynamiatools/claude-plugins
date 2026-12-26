@@ -24,11 +24,18 @@ fi
 
 mkdir -p "$STATE_DIR"
 
+# Windows (Git Bash): the tunnel's children are native processes outside the shell's groups, so the process tree is stopped instead.
+stop_tree() {
+  local winpid; winpid="$(cat "/proc/$1/winpid" 2>/dev/null)" || return 0
+  MSYS_NO_PATHCONV=1 taskkill /PID "$winpid" /T /F >/dev/null 2>&1 || true
+}
+
 # 1) Stop the instance this skill started before (only ours, found through the saved PID), so tunnels don't pile up.
 #    It runs in its own session/process group, so the whole group is stopped, including the cloudflared child.
 if [[ -f "$PID_FILE" ]]; then
   OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
   if [[ -n "${OLD_PID:-}" ]] && kill -0 "$OLD_PID" 2>/dev/null; then
+    case "$(uname -s)" in MINGW*|MSYS*) stop_tree "$OLD_PID" ;; esac
     kill -- "-$OLD_PID" 2>/dev/null || kill "$OLD_PID" 2>/dev/null || true
     for _ in $(seq 1 10); do
       kill -0 "$OLD_PID" 2>/dev/null || break

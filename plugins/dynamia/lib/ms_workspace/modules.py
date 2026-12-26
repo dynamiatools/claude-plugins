@@ -44,8 +44,8 @@ def load_reactor(root: Path) -> dict[str, dict]:
                      "modules": list(dict.fromkeys(   # modules may be declared at the top level or inside profiles
                          m.text.strip() for m in doc.findall("{*}modules/{*}module") + doc.findall("{*}profiles/{*}profile/{*}modules/{*}module") if m.text))}
         for m in mods[rel]["modules"]:
-            child = str(Path(rel, m[:-8] if m.endswith("pom.xml") else m)).replace("./", "") if rel != "." else m.removesuffix("/pom.xml")
-            queue.append(str(Path(child)) if child else ".")
+            child = Path(rel, m[:-8] if m.endswith("pom.xml") else m).as_posix().replace("./", "") if rel != "." else m.removesuffix("/pom.xml")
+            queue.append(Path(child).as_posix() if child else ".")
     ga = {}
     for rel, m in mods.items():  # parent chain properties and coordinates
         doc, parent = m["pom"], m["parent"]

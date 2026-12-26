@@ -14,10 +14,13 @@ const URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>()]+/gi
 // with an extension. None starts inside a word, an address or another path.
 const CANDIDATE = new RegExp(
   [
+    String.raw`[A-Za-z]:[\\/][^\s\`'"<>()[\]{}|*?:]+`,
+    String.raw`(?:~|\.{1,2})?\\[\w@.+-]+(?:\\[\w@.+-]+)*`,
+    String.raw`[\w@+-][\w@.+-]*(?:\\[\w@.+-]+)+`,
     String.raw`(?:~|\.{1,2})?\/[^\s\`'"<>()[\]{}|*]+`,
     String.raw`[\w@+-][\w@.+-]*(?:\/[\w@.+-]+)+\/?`,
     String.raw`[\w@+-][\w@.+-]*\.[A-Za-z][A-Za-z0-9]{0,9}`
-  ].map(source => `(?<![\\w/.~:@-])(?:${source})(?::\\d+(?::\\d+)?)?`).join('|'),
+  ].map(source => `(?<![\\w/\\\\.~:@-])(?:${source})(?::\\d+(?::\\d+)?)?`).join('|'),
   'g'
 )
 
@@ -36,14 +39,17 @@ export function pathsIn (text: string): Found[] {
   return [...seen.values()]
 }
 
-/** Where `target` lands: home for `~`, `cwd` for a relative path; `.` and `..` folded, no trailing `/`. */
+/** Where `target` lands: home for `~`, `cwd` for a relative path; `.` and `..` folded, no trailing `/`.
+ *  In a Windows folder (`C:\x`) both slashes separate, `/c/x` is a drive as in Git Bash, and the result reads `C:/x`. */
 export function resolve (target: string, cwd: string, home: string | undefined) {
-  let path = target
+  const windows = /^[A-Za-z]:[\\/]/.test(cwd)
+  const slashes = (path: string) => (windows ? path.replaceAll('\\', '/').replace(/^\/([A-Za-z])(?=\/|$)/, '$1:') : path)
+  let path = slashes(target)
   if (path === '~' || path.startsWith('~/')) {
     if (!home) return undefined
-    path = home + path.slice(1)
-  } else if (!path.startsWith('/')) {
-    path = `${cwd}/${path}`
+    path = slashes(home) + path.slice(1)
+  } else if (!path.startsWith('/') && !(windows && /^[A-Za-z]:/.test(path))) {
+    path = `${slashes(cwd)}/${path}`
   }
   const parts: string[] = []
   for (const part of path.split('/')) {
@@ -51,6 +57,7 @@ export function resolve (target: string, cwd: string, home: string | undefined) 
     if (part === '..') parts.pop()
     else parts.push(part)
   }
+  if (windows && /^[A-Za-z]:$/.test(parts[0] ?? '')) return parts.length > 1 ? parts.join('/') : `${parts[0]}/`
   return `/${parts.join('/')}`
 }
 

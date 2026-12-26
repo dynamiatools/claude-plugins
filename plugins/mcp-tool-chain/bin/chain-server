@@ -30,8 +30,12 @@ MAX_CODE = 50000
 
 RUNNER = r'''
 import json, os, sys
-_w = os.fdopen(int(sys.argv[1]), "w")
-_r = os.fdopen(int(sys.argv[2]), "r")
+_out, _in = int(sys.argv[1]), int(sys.argv[2])
+if os.name == "nt":  # Windows passes handles, not descriptors
+    import msvcrt
+    _out, _in = msvcrt.open_osfhandle(_out, 0), msvcrt.open_osfhandle(_in, os.O_RDONLY)
+_w = os.fdopen(_out, "w")
+_r = os.fdopen(_in, "r")
 
 class ToolError(Exception):
     pass
@@ -75,7 +79,7 @@ SOURCES = ["desktop", "cursor", "vscode", "claude", "project"]  # later wins
 
 def read_json(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
@@ -89,7 +93,8 @@ def servers_in(doc, key="mcpServers"):
 def source_entries(source, home, cwd):
     """Raw MCP server entries of one source: Claude Desktop, Cursor, VS Code, Claude Code, a project's .mcp.json."""
     if source == "desktop":
-        return {**servers_in(read_json(os.path.join(home, "Library/Application Support/Claude/claude_desktop_config.json"))),
+        return {**servers_in(read_json(os.path.join(home, "AppData/Roaming/Claude/claude_desktop_config.json"))),
+                **servers_in(read_json(os.path.join(home, "Library/Application Support/Claude/claude_desktop_config.json"))),
                 **servers_in(read_json(os.path.join(home, ".config/Claude/claude_desktop_config.json")))}
     if source == "cursor":
         return servers_in(read_json(os.path.join(home, ".cursor/mcp.json")))
@@ -97,7 +102,8 @@ def source_entries(source, home, cwd):
         return servers_in(read_json(os.path.join(cwd, ".vscode/mcp.json")), "servers")
     if source == "claude":
         doc = read_json(os.path.join(home, ".claude.json"))
-        return {**servers_in(doc), **servers_in(servers_in(doc, "projects").get(cwd, {}))}
+        projects = servers_in(doc, "projects")  # Claude Code writes Windows paths with forward slashes
+        return {**servers_in(doc), **servers_in(projects.get(cwd) or projects.get(cwd.replace("\\", "/"), {}))}
     if source == "project":
         return servers_in(read_json(os.path.join(cwd, ".mcp.json")))
     raise ChainError(f"unknown import source '{source}' (use {', '.join(SOURCES)})")
@@ -129,7 +135,7 @@ def load_config(path):
     cfg = {}
     if os.path.exists(path):
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 cfg = json.load(f)
         except (OSError, ValueError) as e:
             raise ChainError(f"cannot read config {path}: {e}")
@@ -173,6 +179,17 @@ def net_isolation():
     return subprocess.run(["unshare", "-rn", "true"], capture_output=True).returncode == 0
 
 
+def child_pipes(*fds):
+    """-> (what the child is told to open, Popen options that let it inherit exactly these pipe ends)."""
+    if os.name != "nt":
+        return fds, {"pass_fds": fds}
+    import msvcrt
+    handles = [msvcrt.get_osfhandle(fd) for fd in fds]
+    for h in handles:
+        os.set_handle_inheritable(h, True)
+    return handles, {"startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})}
+
+
 class Upstream:
     """A stdio MCP server we talk to as a client."""
 
@@ -187,8 +204,8 @@ class Upstream:
         spec = self.spec
         try:
             self.proc = subprocess.Popen(
-                [spec["command"], *spec.get("args", [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, text=True, env={**os.environ, **spec.get("env", {})})
+                [shutil.which(spec["command"]) or spec["command"], *spec.get("args", [])],  # which() finds npx.cmd on Windows
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env={**os.environ, **spec.get("env", {})})
         except (KeyError, OSError) as e:
             raise ChainError(f"cannot start server '{self.name}': {e}")
         threading.Thread(target=self._read, daemon=True).start()
@@ -259,7 +276,10 @@ class Upstream:
         if self.proc:
             self.proc.stdin.close()
             if self.proc.poll() is None:
-                self.proc.terminate()
+                if os.name == "nt":  # terminate() would stop only npx.cmd, not the server it started
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True)
+                else:
+                    self.proc.terminate()
                 self.proc.wait(5)
 
 
@@ -339,11 +359,12 @@ class Chain:
         timeout = float(self.cfg.get("timeout", RUN_TIMEOUT))
         req_r, req_w = os.pipe()
         resp_r, resp_w = os.pipe()
-        cmd = [sys.executable, "-I", "-c", RUNNER, str(req_w), str(resp_r)]
+        ends, options = child_pipes(req_w, resp_r)
+        cmd = [sys.executable, "-I", "-X", "utf8", "-c", RUNNER, *map(str, ends)]
         if isolated:
             cmd = ["unshare", "-rn", *cmd]
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                pass_fds=(req_w, resp_r), env={"PATH": os.environ.get("PATH", "")})
+                                env={k: os.environ[k] for k in ("PATH", "SYSTEMROOT") if k in os.environ}, **options)
         os.close(req_w)
         os.close(resp_r)
         out = bytearray()
@@ -460,6 +481,8 @@ def main():
     except ChainError as e:
         print(f"chain-server: {e}", file=sys.stderr)
         return 1
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(encoding="utf-8")  # MCP is UTF-8; a Windows pipe defaults to the ANSI code page
     try:
         for line in sys.stdin:
             try:

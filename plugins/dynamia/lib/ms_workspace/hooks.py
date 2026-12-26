@@ -87,13 +87,13 @@ def _squeeze(text: str, limit: int) -> tuple[str, int]:
 
 
 def cmd_outguard() -> int:
-    """PostToolUse on Bash: replace a huge output with its head and tail; the full text is saved to a file."""
+    """PostToolUse on Bash and PowerShell: replace a huge output with its head and tail; the full text is saved to a file."""
     try:
         if os.environ.get("MS_OUTGUARD") == "off":
             return 0
         payload = json.loads(sys.stdin.read() or "{}")
         resp = payload.get("tool_response")
-        if payload.get("tool_name") != "Bash" or not isinstance(resp, dict):
+        if payload.get("tool_name") not in ("Bash", "PowerShell") or not isinstance(resp, dict):
             return 0
         limit = int(os.environ.get("MS_OUTGUARD_MAX_CHARS") or 0)
         if not limit:
