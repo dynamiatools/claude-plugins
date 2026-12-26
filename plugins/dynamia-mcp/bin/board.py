@@ -33,7 +33,7 @@ def path() -> Path:
 
 def load() -> list[dict]:
     try:
-        return json.loads(path().read_text())
+        return json.loads(path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
 
@@ -42,7 +42,7 @@ def save(items: list[dict]) -> None:
     p = path()
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(items[-KEEP:], ensure_ascii=False))
+    tmp.write_text(json.dumps(items[-KEEP:], ensure_ascii=False), encoding="utf-8")
     tmp.replace(p)
 
 

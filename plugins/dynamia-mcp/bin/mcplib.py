@@ -4,6 +4,7 @@ A server is a dict of tools: name -> Tool(description, properties, required, rea
 fn(args) returns any JSON value; raising ToolFail reports an error to the caller.
 """
 import json
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -25,7 +26,9 @@ class Tool:
 
 def run(argv: list[str], cwd: str | None = None, timeout: int = 60) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        # which() also finds the .cmd and .bat programs that Windows does not start by bare name
+        return subprocess.run([shutil.which(argv[0]) or argv[0], *argv[1:]], cwd=cwd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=timeout)
     except FileNotFoundError:
         raise ToolFail(f"{argv[0]} is not installed")
     except subprocess.TimeoutExpired:
@@ -64,6 +67,8 @@ def call(tools: dict[str, Tool], name: str, args: dict) -> dict:
 
 
 def serve(server_name: str, tools: dict[str, Tool]) -> None:
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(encoding="utf-8")  # MCP is UTF-8; a Windows pipe defaults to the ANSI code page
     for line in sys.stdin:
         line = line.strip()
         if not line:

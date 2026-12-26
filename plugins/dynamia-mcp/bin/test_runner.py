@@ -49,7 +49,7 @@ def parse(output: str, exit_code: int) -> dict:
 
 
 def run_tests(args: dict):
-    argv = shlex.split(args["command"])
+    argv = shlex.split(args["command"], posix=os.name != "nt" or "\\" not in args["command"])  # keep the backslashes of a Windows path
     if not argv or argv[0] not in ALLOWED:
         raise ToolFail(f"command must start with one of: {', '.join(sorted(ALLOWED))}")
     cwd = (ROOT / args.get("cwd", ".")).resolve()
